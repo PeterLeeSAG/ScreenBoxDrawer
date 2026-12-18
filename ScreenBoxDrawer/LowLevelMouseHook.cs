@@ -69,6 +69,9 @@ namespace ScreenBoxDrawer
                     int msg = wParam.ToInt32();
                     var ms = Marshal.PtrToStructure<NativeMethodsLowLevel.MSLLHOOKSTRUCT>(lParam);
 
+                    if (_mainWindow.CaptureModeActive)
+                        return NativeMethodsLowLevel.CallNextHookEx(_hookId, nCode, wParam, lParam);
+
                     if (msg == WM_LBUTTONDOWN)
                     {
                         if (_isDrawing)
@@ -76,8 +79,10 @@ namespace ScreenBoxDrawer
 
                         bool ctrl = (NativeMethodsLowLevel.GetAsyncKeyState(NativeMethodsLowLevel.VK_CONTROL) & 0x8000) != 0;
                         bool shift = (NativeMethodsLowLevel.GetAsyncKeyState(NativeMethodsLowLevel.VK_SHIFT) & 0x8000) != 0;
+                        bool directGesture =
+                            Config.DirectGestureEnabled && ctrl && shift;
                         if (_mainWindow.IsDrawingArmed ||
-                            (Config.DirectGestureEnabled && ctrl && shift))
+                            directGesture)
                         {
                             if (_mainWindow.BeginDraw(new System.Drawing.Point(ms.pt.x, ms.pt.y)))
                             {
