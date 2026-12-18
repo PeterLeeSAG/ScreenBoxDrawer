@@ -38,6 +38,7 @@ namespace ScreenBoxDrawer
         public double BoxDisplaySeconds { get; set; } = 1.5;
         public bool EffectsEnabled { get; set; } = true;
         public bool DirectGestureEnabled { get; set; } = true;
+        public bool CaptureEnabled { get; set; } = true;
         public string CaptureSaveFolder { get; set; } =
             Environment.GetFolderPath(
                 Environment.SpecialFolder.MyPictures);
@@ -49,11 +50,17 @@ namespace ScreenBoxDrawer
                 DrawHotkey = DrawHotkey.Clone(),
                 ArrowHotkey = ArrowHotkey.Clone(),
                 ClearHotkey = ClearHotkey.Clone(),
-                CaptureHotkey = CaptureHotkey.Clone(),
+                CaptureHotkey = CaptureHotkey?.Clone() ?? new HotkeySettings
+                {
+                    Control = true,
+                    Shift = true,
+                    Key = "S"
+                },
                 MaximumVisibleBoxes = MaximumVisibleBoxes,
                 BoxDisplaySeconds = BoxDisplaySeconds,
                 EffectsEnabled = EffectsEnabled,
                 DirectGestureEnabled = DirectGestureEnabled,
+                CaptureEnabled = CaptureEnabled,
                 CaptureSaveFolder = CaptureSaveFolder
             };
         }
@@ -67,6 +74,16 @@ namespace ScreenBoxDrawer
                         Environment.SpecialFolder.MyPictures);
             }
 
+            if (CaptureHotkey == null)
+            {
+                CaptureHotkey = new HotkeySettings
+                {
+                    Control = true,
+                    Shift = true,
+                    Key = "S"
+                };
+            }
+
             if (MaximumVisibleBoxes < 1 || MaximumVisibleBoxes > 100)
                 return "Maximum visible boxes must be between 1 and 100.";
 
@@ -78,7 +95,8 @@ namespace ScreenBoxDrawer
             }
 
             if (DrawHotkey == null || ArrowHotkey == null ||
-                ClearHotkey == null || CaptureHotkey == null)
+                ClearHotkey == null ||
+                (CaptureEnabled && CaptureHotkey == null))
             {
                 return "Draw, arrow, clear, and capture shortcuts must all be configured.";
             }
@@ -92,15 +110,15 @@ namespace ScreenBoxDrawer
             if (!ClearHotkey.IsValid)
                 return "The clear shortcut must include a key and at least one modifier.";
 
-            if (!CaptureHotkey.IsValid)
+            if (CaptureEnabled && !CaptureHotkey.IsValid)
                 return "The capture shortcut must include a key and at least one modifier.";
 
             if (DrawHotkey.Matches(ArrowHotkey) ||
                 DrawHotkey.Matches(ClearHotkey) ||
-                DrawHotkey.Matches(CaptureHotkey) ||
+                (CaptureEnabled && DrawHotkey.Matches(CaptureHotkey)) ||
                 ArrowHotkey.Matches(ClearHotkey) ||
-                ArrowHotkey.Matches(CaptureHotkey) ||
-                ClearHotkey.Matches(CaptureHotkey))
+                (CaptureEnabled && ArrowHotkey.Matches(CaptureHotkey)) ||
+                (CaptureEnabled && ClearHotkey.Matches(CaptureHotkey)))
             {
                 return "The box, arrow, clear, and capture shortcuts must be different.";
             }

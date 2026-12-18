@@ -16,6 +16,8 @@ namespace ScreenBoxDrawer
         private System.Drawing.Icon? _trayIcon;
         private CaptureWindow? _captureWindow;
         private AppSettings _settings = new();
+        private Forms.ToolStripMenuItem? _captureMenuItem;
+        private bool _captureTransitioning;
 
         private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new(-4);
 
@@ -90,7 +92,14 @@ namespace ScreenBoxDrawer
         {
             _trayMenu = new Forms.ContextMenuStrip();
             _trayMenu.Items.Add("Settings...", null, (_, _) => OpenSettings());
-            _trayMenu.Items.Add("Capture screen", null, (_, _) => ToggleCaptureMode());
+            _captureMenuItem = new Forms.ToolStripMenuItem(
+                "Capture screen",
+                null,
+                (_, _) => ToggleCaptureMode())
+            {
+                Enabled = _settings.CaptureEnabled
+            };
+            _trayMenu.Items.Add(_captureMenuItem);
             _trayMenu.Items.Add("Clear all boxes", null, (_, _) =>
                 Dispatcher.BeginInvoke(new Action(() => _overlay?.ClearBoxes())));
             _trayMenu.Items.Add(new Forms.ToolStripSeparator());
@@ -113,8 +122,15 @@ namespace ScreenBoxDrawer
         {
             Dispatcher.BeginInvoke(new Action(() =>
             {
+                if (!_settings.CaptureEnabled)
+                    return;
+
+                if (_captureTransitioning)
+                    return;
+
                 if (_captureWindow != null)
                 {
+                    _captureTransitioning = true;
                     _captureWindow.Close();
                     return;
                 }
@@ -122,6 +138,7 @@ namespace ScreenBoxDrawer
                 if (_overlay == null)
                     return;
 
+                _captureTransitioning = true;
                 _overlay.SetCaptureModeActive(true);
                 try
                 {
@@ -129,12 +146,14 @@ namespace ScreenBoxDrawer
                     captureWindow.Closed += CaptureWindow_Closed;
                     _captureWindow = captureWindow;
                     captureWindow.Show();
+                    _captureTransitioning = false;
                 }
                 catch (Exception ex) when (
                     ex is ArgumentException ||
                     ex is ExternalException ||
                     ex is InvalidOperationException)
                 {
+                    _captureTransitioning = false;
                     _overlay.SetCaptureModeActive(false);
                     System.Windows.MessageBox.Show(
                         $"The screen could not be captured.\n\n{ex.Message}",
@@ -150,6 +169,7 @@ namespace ScreenBoxDrawer
             if (ReferenceEquals(sender, _captureWindow))
                 _captureWindow = null;
 
+            _captureTransitioning = false;
             _overlay?.SetCaptureModeActive(false);
         }
 
@@ -163,7 +183,14 @@ namespace ScreenBoxDrawer
                 var window = new SettingsWindow(_settings, _overlay);
                 window.ShowDialog();
                 if (window.SavedSettings != null)
+                {
                     _settings = window.SavedSettings;
+                    if (_captureMenuItem != null)
+                        _captureMenuItem.Enabled = _settings.CaptureEnabled;
+
+                    if (!_settings.CaptureEnabled && _captureWindow != null)
+                        _captureWindow.Close();
+                }
             }));
         }
     }

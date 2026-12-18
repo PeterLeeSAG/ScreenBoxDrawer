@@ -27,7 +27,12 @@ namespace ScreenBoxDrawer
             _drawHotkey = settings.DrawHotkey.Clone();
             _arrowHotkey = settings.ArrowHotkey.Clone();
             _clearHotkey = settings.ClearHotkey.Clone();
-            _captureHotkey = settings.CaptureHotkey.Clone();
+            _captureHotkey = settings.CaptureHotkey?.Clone() ?? new HotkeySettings
+            {
+                Control = true,
+                Shift = true,
+                Key = "S"
+            };
 
             DrawHotkeyBox.Text = _drawHotkey.ToDisplayString();
             ArrowHotkeyBox.Text = _arrowHotkey.ToDisplayString();
@@ -37,6 +42,8 @@ namespace ScreenBoxDrawer
             BoxDisplaySecondsTextBox.Text = settings.BoxDisplaySeconds.ToString(CultureInfo.InvariantCulture);
             EffectsCheckBox.IsChecked = settings.EffectsEnabled;
             DirectGestureCheckBox.IsChecked = settings.DirectGestureEnabled;
+            CaptureEnabledCheckBox.IsChecked = settings.CaptureEnabled;
+            CaptureHotkeyBox.IsEnabled = settings.CaptureEnabled;
             CaptureSaveFolderTextBox.Text = settings.CaptureSaveFolder;
         }
 
@@ -100,6 +107,11 @@ namespace ScreenBoxDrawer
             {
                 ErrorTextBlock.Text = "Use a shortcut with at least one modifier (Ctrl, Alt, Shift, or Win).";
             }
+        }
+
+        private void CaptureEnabledCheckBox_Changed(object sender, RoutedEventArgs e)
+        {
+            CaptureHotkeyBox.IsEnabled = CaptureEnabledCheckBox.IsChecked == true;
         }
 
         private void ClearBoxes_Click(object sender, RoutedEventArgs e)
@@ -172,6 +184,7 @@ namespace ScreenBoxDrawer
                 BoxDisplaySeconds = boxDisplaySeconds,
                 EffectsEnabled = EffectsCheckBox.IsChecked == true,
                 DirectGestureEnabled = DirectGestureCheckBox.IsChecked == true,
+                CaptureEnabled = CaptureEnabledCheckBox.IsChecked == true,
                 CaptureSaveFolder = captureSaveFolder
             };
             var validationError = candidate.Validate();

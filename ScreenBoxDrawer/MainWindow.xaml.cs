@@ -40,6 +40,8 @@ namespace ScreenBoxDrawer
         private DrawingTool _armedTool;
         private bool _hotkeysRegistered;
         private bool _captureModeActive;
+        private bool _captureHotkeyLatched;
+        private System.Windows.Threading.DispatcherTimer? _captureHotkeyResetTimer;
 
         public event EventHandler? ClearRequested;
         public event EventHandler? CaptureRequested;
@@ -49,6 +51,12 @@ namespace ScreenBoxDrawer
             InitializeComponent();
             _settings = settings.Clone();
             _random = Config.CreateRandom();
+
+            _captureHotkeyResetTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(50)
+            };
+            _captureHotkeyResetTimer.Tick += CaptureHotkeyResetTimer_Tick;
         }
 
         public bool IsDrawingArmed => _armedTool != DrawingTool.None;
@@ -127,6 +135,7 @@ namespace ScreenBoxDrawer
             Config.BoxDisplaySeconds = _settings.BoxDisplaySeconds;
             Config.EffectsEnabled = _settings.EffectsEnabled;
             Config.DirectGestureEnabled = _settings.DirectGestureEnabled;
+            ResetCaptureHotkeyLatch();
 
             while (_boxes.Count > Config.MaximumVisibleBoxes)
                 RemoveBox(_boxes[0]);
@@ -345,12 +354,43 @@ namespace ScreenBoxDrawer
                 else if (wParam.ToInt32() == ClearHotkeyId)
                     ClearBoxes();
                 else if (wParam.ToInt32() == CaptureHotkeyId)
-                    CaptureRequested?.Invoke(this, EventArgs.Empty);
+                    TryActivateCaptureMode();
 
                 handled = true;
             }
 
             return IntPtr.Zero;
+        }
+
+        private void TryActivateCaptureMode()
+        {
+            if (!_settings.CaptureEnabled || _captureHotkeyLatched)
+                return;
+
+            _captureHotkeyLatched = true;
+            CaptureRequested?.Invoke(this, EventArgs.Empty);
+
+            _captureHotkeyResetTimer?.Stop();
+            _captureHotkeyResetTimer?.Start();
+        }
+
+        private void CaptureHotkeyResetTimer_Tick(object? sender, EventArgs e)
+        {
+            var virtualKey = (int)_settings.CaptureHotkey.VirtualKey;
+            if (virtualKey == 0)
+            {
+                ResetCaptureHotkeyLatch();
+                return;
+            }
+
+            if ((NativeMethods.GetAsyncKeyState(virtualKey) & 0x8000) == 0)
+                ResetCaptureHotkeyLatch();
+        }
+
+        private void ResetCaptureHotkeyLatch()
+        {
+            _captureHotkeyResetTimer?.Stop();
+            _captureHotkeyLatched = false;
         }
 
         private bool TryRegisterHotkeys(AppSettings settings, out string error)
@@ -389,11 +429,19 @@ namespace ScreenBoxDrawer
         {
             if (RegisterHotkey(DrawHotkeyId, settings.DrawHotkey, out error) &&
                 RegisterHotkey(ArrowHotkeyId, settings.ArrowHotkey, out error) &&
-                RegisterHotkey(ClearHotkeyId, settings.ClearHotkey, out error) &&
-                RegisterHotkey(CaptureHotkeyId, settings.CaptureHotkey, out error))
+                RegisterHotkey(ClearHotkeyId, settings.ClearHotkey, out error))
             {
-                error = string.Empty;
-                return true;
+                if (!settings.CaptureEnabled)
+                {
+                    error = string.Empty;
+                    return true;
+                }
+
+                if (RegisterHotkey(CaptureHotkeyId, settings.CaptureHotkey, out error))
+                {
+                    error = string.Empty;
+                    return true;
+                }
             }
 
             UnregisterHotkeys();
@@ -719,6 +767,9 @@ namespace ScreenBoxDrawer
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        [DllImport("user32.dll")]
+        public static extern short GetAsyncKeyState(int virtualKey);
 
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr hWnd);
