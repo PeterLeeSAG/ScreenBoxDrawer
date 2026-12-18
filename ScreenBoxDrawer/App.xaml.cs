@@ -1,7 +1,10 @@
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using Forms = System.Windows.Forms;
 
@@ -18,6 +21,13 @@ namespace ScreenBoxDrawer
         private AppSettings _settings = new();
         private Forms.ToolStripMenuItem? _captureMenuItem;
         private bool _captureTransitioning;
+        private Mutex? _instanceMutex;
+        private ReplaceInstancePipeServer? _replaceInstanceServer;
+
+        private const string InstanceMutexName =
+            @"Local\ScreenBoxDrawer.SingleInstance.v1";
+        private const string ReplacementPipeName =
+            "ScreenBoxDrawer.ReplaceInstance.v1";
 
         private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new(-4);
 
@@ -37,6 +47,12 @@ namespace ScreenBoxDrawer
 
             base.OnStartup(e);
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
+            if (!TryBecomeOnlyInstance())
+            {
+                Shutdown();
+                return;
+            }
 
             try
             {
@@ -85,7 +101,122 @@ namespace ScreenBoxDrawer
             }
             _trayIcon?.Dispose();
             _trayMenu?.Dispose();
+            _replaceInstanceServer?.Dispose();
+            _replaceInstanceServer = null;
+            _instanceMutex?.Dispose();
+            _instanceMutex = null;
             base.OnExit(e);
+        }
+
+        private bool TryBecomeOnlyInstance()
+        {
+            try
+            {
+                _instanceMutex = new Mutex(
+                    false,
+                    InstanceMutexName);
+
+                var firstInstance =
+                    _instanceMutex.WaitOne(
+                        TimeSpan.Zero,
+                        exitContext: false);
+
+                if (firstInstance)
+                {
+                    StartReplacementServer();
+                    return true;
+                }
+
+                var requestAccepted =
+                    RequestExistingInstanceReplacement();
+                if (!requestAccepted)
+                    return false;
+
+                var replacementLockAcquired = false;
+                try
+                {
+                    replacementLockAcquired =
+                        _instanceMutex.WaitOne(
+                            TimeSpan.FromSeconds(6),
+                            exitContext: false);
+                }
+                catch (AbandonedMutexException)
+                {
+                    replacementLockAcquired = true;
+                }
+                if (!replacementLockAcquired)
+                {
+                    return false;
+                }
+
+                StartReplacementServer();
+                return true;
+            }
+            catch (Exception ex) when (
+                ex is AbandonedMutexException ||
+                ex is IOException ||
+                ex is UnauthorizedAccessException)
+            {
+                Debug.WriteLine(
+                    $"Single-instance initialization failed: {ex}");
+                return false;
+            }
+        }
+
+        private void StartReplacementServer()
+        {
+            _replaceInstanceServer = new ReplaceInstancePipeServer(
+                ReplacementPipeName,
+                () =>
+                {
+                    Dispatcher.BeginInvoke(
+                        new Action(Shutdown));
+                });
+            _replaceInstanceServer.Start();
+        }
+
+        private static bool RequestExistingInstanceReplacement()
+        {
+            try
+            {
+                using var client = new NamedPipeClientStream(
+                    ".",
+                    ReplacementPipeName,
+                    PipeDirection.InOut,
+                    PipeOptions.Asynchronous);
+                client.Connect(TimeSpan.FromSeconds(3));
+
+                using var reader = new System.IO.BinaryReader(
+                    client,
+                    System.Text.Encoding.UTF8,
+                    leaveOpen: true);
+                using var writer = new System.IO.BinaryWriter(
+                    client,
+                    System.Text.Encoding.UTF8,
+                    leaveOpen: true);
+
+                writer.Write("replace");
+                writer.Flush();
+                var responseTask = Task.Run(
+                    () => reader.ReadString());
+                var ack = responseTask.Wait(
+                    TimeSpan.FromSeconds(3))
+                    ? responseTask.Result
+                    : null;
+                return string.Equals(
+                    ack,
+                    "ack",
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception ex) when (
+                ex is IOException ||
+                ex is TimeoutException ||
+                ex is UnauthorizedAccessException)
+            {
+                Debug.WriteLine(
+                    $"Could not replace the existing instance: {ex}");
+                return false;
+            }
         }
 
         private void CreateTrayIcon()
@@ -192,6 +323,114 @@ namespace ScreenBoxDrawer
                         _captureWindow.Close();
                 }
             }));
+        }
+
+        private sealed class ReplaceInstancePipeServer : IDisposable
+        {
+            private readonly string _pipeName;
+            private readonly Action _replacementRequested;
+            private readonly CancellationTokenSource _cancellation =
+                new();
+            private NamedPipeServerStream? _activeServer;
+            private Task? _listenerTask;
+
+            public ReplaceInstancePipeServer(
+                string pipeName,
+                Action replacementRequested)
+            {
+                _pipeName = pipeName;
+                _replacementRequested = replacementRequested;
+            }
+
+            public void Start()
+            {
+                _listenerTask = Task.Run(ListenLoop);
+            }
+
+            private async Task ListenLoop()
+            {
+                while (!_cancellation.IsCancellationRequested)
+                {
+                    NamedPipeServerStream? server = null;
+                    try
+                    {
+                        server = new NamedPipeServerStream(
+                            _pipeName,
+                            PipeDirection.InOut,
+                            1,
+                            PipeTransmissionMode.Byte,
+                            PipeOptions.Asynchronous);
+                        _activeServer = server;
+
+                        await server.WaitForConnectionAsync(
+                            _cancellation.Token);
+
+                        using var reader = new System.IO.BinaryReader(
+                            server,
+                            System.Text.Encoding.UTF8,
+                            leaveOpen: true);
+                        using var writer = new System.IO.BinaryWriter(
+                            server,
+                            System.Text.Encoding.UTF8,
+                            leaveOpen: true);
+
+                        var request =
+                            await Task.Run(
+                                () => reader.ReadString());
+                        if (!string.Equals(
+                                request,
+                                "replace",
+                                StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        writer.Write("ack");
+                        writer.Flush();
+                        _replacementRequested();
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    catch (IOException)
+                    {
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        break;
+                    }
+                    finally
+                    {
+                        if (ReferenceEquals(_activeServer, server))
+                            _activeServer = null;
+                        server?.Dispose();
+                    }
+                }
+            }
+
+            public void Dispose()
+            {
+                _cancellation.Cancel();
+                try
+                {
+                    _activeServer?.Dispose();
+                }
+                catch
+                {
+                }
+
+                try
+                {
+                    _listenerTask?.Wait(
+                        TimeSpan.FromSeconds(1));
+                }
+                catch
+                {
+                }
+
+                _cancellation.Dispose();
+            }
         }
     }
 }

@@ -27,6 +27,7 @@ foreground.
 - Choose a different save location with Save As.
 - Display multiple drawings at the same time.
 - Automatically remove drawings after a configurable duration.
+- Run only one application instance; launching again replaces the existing instance.
 - Keep drawings until they are cleared by setting the duration to `0`.
 - Limit the number of visible drawings; the oldest drawing is removed first
   when the limit is reached.
