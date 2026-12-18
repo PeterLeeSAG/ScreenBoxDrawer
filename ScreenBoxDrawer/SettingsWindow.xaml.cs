@@ -2,11 +2,13 @@ using System.IO;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Forms;
+using Windows.Media.Ocr;
 using WpfKey = System.Windows.Input.Key;
 using WpfKeyEventArgs = System.Windows.Input.KeyEventArgs;
 using WpfKeyboard = System.Windows.Input.Keyboard;
 using WpfModifierKeys = System.Windows.Input.ModifierKeys;
 using FormsFolderBrowserDialog = System.Windows.Forms.FolderBrowserDialog;
+using WpfComboBoxItem = System.Windows.Controls.ComboBoxItem;
 
 namespace ScreenBoxDrawer
 {
@@ -45,6 +47,7 @@ namespace ScreenBoxDrawer
             CaptureEnabledCheckBox.IsChecked = settings.CaptureEnabled;
             CaptureHotkeyBox.IsEnabled = settings.CaptureEnabled;
             CaptureSaveFolderTextBox.Text = settings.CaptureSaveFolder;
+            PopulateOcrLanguages(settings.CaptureOcrLanguageTag);
         }
 
         public AppSettings? SavedSettings { get; private set; }
@@ -138,6 +141,47 @@ namespace ScreenBoxDrawer
                 CaptureSaveFolderTextBox.Text = dialog.SelectedPath;
         }
 
+        private void PopulateOcrLanguages(string preferredLanguageTag)
+        {
+            OcrLanguageComboBox.Items.Clear();
+
+            var automaticItem = new WpfComboBoxItem
+            {
+                Content = "Automatic (user profile)",
+                Tag = string.Empty
+            };
+            OcrLanguageComboBox.Items.Add(automaticItem);
+
+            WpfComboBoxItem? selectedItem = automaticItem;
+            foreach (var language in OcrEngine.AvailableRecognizerLanguages
+                         .OrderBy(language => language.DisplayName))
+            {
+                var item = new WpfComboBoxItem
+                {
+                    Content = $"{language.DisplayName} ({language.LanguageTag})",
+                    Tag = language.LanguageTag
+                };
+                OcrLanguageComboBox.Items.Add(item);
+                if (!string.IsNullOrWhiteSpace(preferredLanguageTag) &&
+                    string.Equals(
+                        language.LanguageTag,
+                        preferredLanguageTag,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    selectedItem = item;
+                }
+            }
+
+            OcrLanguageComboBox.SelectedItem = selectedItem;
+        }
+
+        private string GetSelectedOcrLanguageTag()
+        {
+            return OcrLanguageComboBox.SelectedItem is WpfComboBoxItem item
+                ? item.Tag as string ?? string.Empty
+                : string.Empty;
+        }
+
         private void Save_Click(object sender, RoutedEventArgs e)
         {
             if (!int.TryParse(
@@ -185,6 +229,7 @@ namespace ScreenBoxDrawer
                 EffectsEnabled = EffectsCheckBox.IsChecked == true,
                 DirectGestureEnabled = DirectGestureCheckBox.IsChecked == true,
                 CaptureEnabled = CaptureEnabledCheckBox.IsChecked == true,
+                CaptureOcrLanguageTag = GetSelectedOcrLanguageTag(),
                 CaptureSaveFolder = captureSaveFolder
             };
             var validationError = candidate.Validate();

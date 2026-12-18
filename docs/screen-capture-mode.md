@@ -24,6 +24,16 @@ support, demonstrations, and screen recordings.
    - **Mosaic** covers a dragged rectangular area with a pixelated effect.
    - **Brush** draws freehand strokes.
    - **Text** inserts text by clicking inside the capture and typing.
+   - **OCR** recognizes text in the selected capture area with
+     `Windows.Media.Ocr.OcrEngine` and adds each recognized line as an editable
+     text item at the detected position. The recognized lines are also copied
+     to the Windows clipboard in line order.
+   - The OCR engine can use an installed Windows OCR language pack selected
+     in Settings. Automatic mode runs suitable recognizers and scores their
+     coverage; Hong Kong, Taiwan, and Macau prefer Traditional Chinese, while
+     mainland China and Singapore prefer Simplified Chinese. Unicode OCR,
+     including Chinese, Japanese, and Korean, requires its matching language
+     pack.
    - **Select** chooses an existing markup item.
    - **Move** drags the selected item within the captured rectangle.
      Mosaic areas are regenerated from the frozen screenshot at the moved

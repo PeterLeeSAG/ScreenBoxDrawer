@@ -20,6 +20,8 @@ foreground.
 - Undo and redo captured markup actions.
 - Choose drawing thickness and text font size from the capture toolbar.
 - Choose markup colors from the capture toolbar.
+- Run Windows OCR on the selected capture area and place recognized text as editable
+  text items.
 - Copy an annotated capture to the clipboard.
 - Save annotated captures to a configured folder.
 - Choose a different save location with Save As.
@@ -85,6 +87,17 @@ Choose **Line**, **Arrow**, **Box**, **Circle**, **Brush**, or **Text**,
 adjust drawing thickness and text size, and select a color in the toolbar.
 Drag inside the frozen image to draw. For text, click inside the capture and
 type, then press Enter or move focus away to place the text.
+
+Choose **OCR** to recognize text in the selected capture area. Recognized lines
+are added at their detected positions as editable text items. Select a text item
+and double-click it to edit the recognized text. The recognized text is also
+copied to the Windows clipboard automatically.
+
+OCR language is configurable in **Settings**. It defaults to Automatic and
+tests the available Windows OCR engines and selects the result with the broadest
+recognition coverage. Hong Kong, Taiwan, and Macau prefer Traditional Chinese;
+mainland China and Singapore prefer Simplified Chinese. Unicode text also
+requires the matching Windows OCR language pack to be installed.
 
 Use **Select** to choose an existing item, **Move** to drag it within the
 captured area, or **Delete** to remove it. Mosaic areas are regenerated from

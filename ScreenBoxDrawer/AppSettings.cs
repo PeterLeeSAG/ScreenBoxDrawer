@@ -39,6 +39,7 @@ namespace ScreenBoxDrawer
         public bool EffectsEnabled { get; set; } = true;
         public bool DirectGestureEnabled { get; set; } = true;
         public bool CaptureEnabled { get; set; } = true;
+        public string CaptureOcrLanguageTag { get; set; } = string.Empty;
         public string CaptureSaveFolder { get; set; } =
             Environment.GetFolderPath(
                 Environment.SpecialFolder.MyPictures);
@@ -61,6 +62,7 @@ namespace ScreenBoxDrawer
                 EffectsEnabled = EffectsEnabled,
                 DirectGestureEnabled = DirectGestureEnabled,
                 CaptureEnabled = CaptureEnabled,
+                CaptureOcrLanguageTag = CaptureOcrLanguageTag,
                 CaptureSaveFolder = CaptureSaveFolder
             };
         }

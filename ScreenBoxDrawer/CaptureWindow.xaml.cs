@@ -3,6 +3,7 @@ using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -10,6 +11,8 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using Windows.Graphics.Imaging;
+using Windows.Media.Ocr;
 using DrawingPoint = System.Drawing.Point;
 using DrawingRectangle = System.Drawing.Rectangle;
 using MediaBrush = System.Windows.Media.Brush;
@@ -26,6 +29,7 @@ using WpfTextBox = System.Windows.Controls.TextBox;
 using WpfButton = System.Windows.Controls.Button;
 using FormsSaveFileDialog = System.Windows.Forms.SaveFileDialog;
 using WpfImage = System.Windows.Controls.Image;
+using WicBitmapFrame = System.Windows.Media.Imaging.BitmapFrame;
 
 namespace ScreenBoxDrawer
 {
@@ -46,6 +50,7 @@ namespace ScreenBoxDrawer
         private bool _isSelecting;
         private bool _isMarking;
         private bool _isMoving;
+        private bool _isRecognizingText;
         private System.Windows.Point _moveStart;
         private System.Windows.Point _moveLast;
         private System.Windows.Point _moveOriginalPosition;
@@ -56,6 +61,7 @@ namespace ScreenBoxDrawer
         private System.Windows.Media.Color _captureColor =
             System.Windows.Media.Colors.Red;
         private readonly string _captureSaveFolder;
+        private readonly string _ocrLanguageTag;
         private string? _lastSavedPath;
         private readonly List<CaptureHistoryEntry> _undoHistory = new();
         private readonly List<CaptureHistoryEntry> _redoHistory = new();
@@ -69,6 +75,7 @@ namespace ScreenBoxDrawer
                     ? Environment.GetFolderPath(
                         Environment.SpecialFolder.MyPictures)
                     : settings.CaptureSaveFolder;
+            _ocrLanguageTag = settings.CaptureOcrLanguageTag ?? string.Empty;
             Toolbar.LineRequested += (_, _) => SetMarkupTool(CaptureMarkupTool.Line);
             Toolbar.ArrowRequested += (_, _) => SetMarkupTool(CaptureMarkupTool.Arrow);
             Toolbar.BoxRequested += (_, _) => SetMarkupTool(CaptureMarkupTool.Box);
@@ -76,6 +83,7 @@ namespace ScreenBoxDrawer
             Toolbar.BrushRequested += (_, _) => SetMarkupTool(CaptureMarkupTool.Brush);
             Toolbar.MosaicRequested += (_, _) => SetMarkupTool(CaptureMarkupTool.Mosaic);
             Toolbar.TextRequested += (_, _) => SetMarkupTool(CaptureMarkupTool.Text);
+            Toolbar.OcrRequested += RunOcrAsync;
             Toolbar.SelectRequested += (_, _) => SetMarkupTool(CaptureMarkupTool.Select);
             Toolbar.MoveRequested += (_, _) => SetMarkupTool(CaptureMarkupTool.Move);
             Toolbar.DeleteRequested += DeleteSelectedMarkup;
@@ -1365,6 +1373,388 @@ namespace ScreenBoxDrawer
                 System.Windows.Threading.DispatcherPriority.Input);
         }
 
+        private async void RunOcrAsync(object? sender, EventArgs e)
+        {
+            if (_isRecognizingText)
+                return;
+
+            if (_phase != CapturePhase.Mark)
+            {
+                Toolbar.StatusText = "Select an area before running OCR";
+                return;
+            }
+
+            CommitActiveTextEntry();
+            _isRecognizingText = true;
+            Toolbar.SetOcrBusy(true);
+            Toolbar.StatusText = "Recognizing text...";
+
+            try
+            {
+                var croppedSource = new CroppedBitmap(
+                    _desktopImage,
+                    new Int32Rect(
+                        _selectionPixels.X,
+                        _selectionPixels.Y,
+                        _selectionPixels.Width,
+                        _selectionPixels.Height));
+                var convertedSource = new FormatConvertedBitmap(
+                    croppedSource,
+                    PixelFormats.Bgra32,
+                    null,
+                    0);
+
+                var pixelWidth = convertedSource.PixelWidth;
+                var pixelHeight = convertedSource.PixelHeight;
+                var stride = pixelWidth * 4;
+                var pixels = new byte[stride * pixelHeight];
+                convertedSource.CopyPixels(pixels, stride, 0);
+
+                using var softwareBitmap = new SoftwareBitmap(
+                    BitmapPixelFormat.Bgra8,
+                    pixelWidth,
+                    pixelHeight,
+                    BitmapAlphaMode.Premultiplied);
+                softwareBitmap.CopyFromBuffer(pixels.AsBuffer());
+
+                var (result, engine) =
+                    await RecognizeWithBestEngineAsync(
+                        softwareBitmap,
+                        _ocrLanguageTag);
+                var recognizedText = string.Join(
+                    Environment.NewLine,
+                    result.Lines
+                        .Select(line => line.Text?.Trim())
+                        .Where(text => !string.IsNullOrWhiteSpace(text)));
+
+                if (string.IsNullOrWhiteSpace(recognizedText))
+                {
+                    await Dispatcher.InvokeAsync(
+                        new Action(() => Toolbar.StatusText = "No text found"),
+                        System.Windows.Threading.DispatcherPriority.Input);
+                    return;
+                }
+
+                await Dispatcher.InvokeAsync(
+                    new Action(() => AddOcrTextItems(result.Lines)),
+                    System.Windows.Threading.DispatcherPriority.Input);
+
+                await Dispatcher.InvokeAsync(
+                    new Action(() =>
+                    {
+                        try
+                        {
+                            System.Windows.Clipboard.SetText(recognizedText);
+                            Toolbar.StatusText =
+                                string.Equals(
+                                    engine.RecognizerLanguage.DisplayName,
+                                    string.Empty,
+                                    StringComparison.Ordinal)
+                                    ? "OCR text copied to clipboard"
+                                    : $"OCR text copied ({engine.RecognizerLanguage.DisplayName})";
+                        }
+                        catch (ExternalException ex)
+                        {
+                            System.Windows.MessageBox.Show(
+                                $"OCR text was recognized but could not be copied to the clipboard.\n\n{ex.Message}",
+                                "ScreenBoxDrawer OCR",
+                                MessageBoxButton.OK,
+                                MessageBoxImage.Warning);
+                            Toolbar.StatusText = "OCR text added; clipboard copy failed";
+                        }
+                    }),
+                    System.Windows.Threading.DispatcherPriority.Input);
+            }
+            catch (Exception ex) when (
+                ex is InvalidOperationException ||
+                ex is COMException ||
+                ex is ArgumentException ||
+                ex is UnauthorizedAccessException)
+            {
+                System.Windows.MessageBox.Show(
+                    $"Text could not be recognized.\n\n{ex.Message}",
+                    "ScreenBoxDrawer OCR",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                Toolbar.StatusText = "OCR failed";
+            }
+            finally
+            {
+                _isRecognizingText = false;
+                Toolbar.SetOcrBusy(false);
+            }
+        }
+
+        private static async Task<(OcrResult Result, OcrEngine Engine)>
+            RecognizeWithBestEngineAsync(
+                SoftwareBitmap softwareBitmap,
+                string preferredLanguageTag)
+        {
+            var availableLanguages =
+                OcrEngine.AvailableRecognizerLanguages;
+            var candidates =
+                GetOcrEngineCandidates(
+                    availableLanguages,
+                    preferredLanguageTag);
+
+            if (candidates.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    "Windows OCR is unavailable. Install an OCR language pack for the text you want to recognize, then try again.");
+            }
+
+            OcrResult? bestResult = null;
+            OcrEngine? bestEngine = null;
+            var bestScore = int.MinValue;
+
+            foreach (var language in candidates)
+            {
+                var engine =
+                    OcrEngine.TryCreateFromLanguage(language);
+                if (engine == null)
+                    continue;
+
+                var result = await engine.RecognizeAsync(softwareBitmap);
+                var score = ScoreOcrResult(result, engine);
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestResult = result;
+                    bestEngine = engine;
+                }
+            }
+
+            if (bestResult == null || bestEngine == null)
+            {
+                throw new InvalidOperationException(
+                    "Windows OCR could not start a recognizer.");
+            }
+
+            return (bestResult, bestEngine);
+        }
+
+        private static List<Windows.Globalization.Language> GetOcrEngineCandidates(
+            IReadOnlyList<Windows.Globalization.Language> availableLanguages,
+            string preferredLanguageTag)
+        {
+            var candidates = new List<Windows.Globalization.Language>();
+
+            if (!string.IsNullOrWhiteSpace(preferredLanguageTag))
+            {
+                var preferred = availableLanguages.FirstOrDefault(
+                    language => string.Equals(
+                        language.LanguageTag,
+                        preferredLanguageTag,
+                        StringComparison.OrdinalIgnoreCase));
+                if (preferred != null)
+                    candidates.Add(preferred);
+                return candidates;
+            }
+
+            var profileEngine =
+                OcrEngine.TryCreateFromUserProfileLanguages();
+
+            var traditional = availableLanguages.FirstOrDefault(
+                language => string.Equals(
+                    language.LanguageTag,
+                    "zh-Hant-HK",
+                    StringComparison.OrdinalIgnoreCase));
+            var simplified = availableLanguages.FirstOrDefault(
+                language => string.Equals(
+                    language.LanguageTag,
+                    "zh-Hans-CN",
+                    StringComparison.OrdinalIgnoreCase));
+            var region = RegionInfo.CurrentRegion.TwoLetterISORegionName
+                .ToUpperInvariant();
+            var prefersTraditional =
+                region is "HK" or "TW" or "MO";
+            var prefersSimplified =
+                region is "CN" or "SG";
+
+            if (prefersTraditional && traditional != null)
+                candidates.Add(traditional);
+            else if (prefersSimplified && simplified != null)
+                candidates.Add(simplified);
+
+            if (profileEngine != null)
+            {
+                var profileLanguage = availableLanguages.FirstOrDefault(
+                    language => string.Equals(
+                        language.LanguageTag,
+                        profileEngine.RecognizerLanguage.LanguageTag,
+                        StringComparison.OrdinalIgnoreCase));
+                if (profileLanguage != null &&
+                    !candidates.Contains(profileLanguage))
+                {
+                    candidates.Add(profileLanguage);
+                }
+            }
+
+            foreach (var language in availableLanguages)
+            {
+                if (candidates.Contains(language))
+                    continue;
+
+                var languageTag = language.LanguageTag;
+                if (languageTag.StartsWith("zh-", StringComparison.OrdinalIgnoreCase))
+                    candidates.Insert(
+                        candidates.Count == 0 ? 0 : candidates.Count,
+                        language);
+            }
+
+            foreach (var language in availableLanguages)
+            {
+                if (!candidates.Contains(language))
+                    candidates.Add(language);
+            }
+
+            return candidates
+                .DistinctBy(language => language.LanguageTag,
+                    StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        private static int ScoreOcrResult(
+            OcrResult result,
+            OcrEngine engine)
+        {
+            var text = string.Join(
+                "\n",
+                result.Lines.Select(line => line.Text));
+            var cjkCount = text.Count(IsCjkCharacter);
+            var lineCount = result.Lines.Count;
+            var charCount = text.Count(
+                character => !char.IsWhiteSpace(character));
+
+            var score =
+                lineCount * 120 +
+                charCount * 3 +
+                cjkCount * 20;
+
+            var tag = engine.RecognizerLanguage.LanguageTag;
+            var region =
+                RegionInfo.CurrentRegion.TwoLetterISORegionName
+                    .ToUpperInvariant();
+            if (tag.StartsWith("zh-Hant-", StringComparison.OrdinalIgnoreCase))
+            {
+                score += CountCharacters(text, TraditionalOnlyCharacters) * 40;
+                if (region is "HK" or "TW" or "MO")
+                    score += 500;
+            }
+            else if (tag.StartsWith("zh-Hans-", StringComparison.OrdinalIgnoreCase))
+            {
+                score += CountCharacters(text, SimplifiedOnlyCharacters) * 40;
+                if (region is "CN" or "SG")
+                    score += 500;
+            }
+            else
+            {
+                if (cjkCount == 0)
+                    score += 250;
+            }
+
+            if (lineCount == 1 && charCount < 12)
+                score -= 300;
+
+            return score;
+        }
+
+        private static readonly char[] TraditionalOnlyCharacters =
+            "氣溫週資料漢電臺點與專萬個這裡臨近隻廂錢燈轉體衛裡滙".ToCharArray();
+
+        private static readonly char[] SimplifiedOnlyCharacters =
+            "气温周资料汉电台点与专万这个这里临近只厢钱灯转体卫里汇".ToCharArray();
+
+        private static int CountCharacters(
+            string text,
+            IReadOnlyCollection<char> characters)
+        {
+            return text.Count(character => characters.Contains(character));
+        }
+
+        private static bool IsCjkCharacter(char character)
+        {
+            return character is >= '\u3400' and <= '\u4DBF'
+                or >= '\u4E00' and <= '\u9FFF'
+                or >= '\uF900' and <= '\uFAFF';
+        }
+
+        private void AddOcrTextItems(IEnumerable<OcrLine> lines)
+        {
+            var textItems = new List<WpfTextBlock>();
+            var scaleX = _selection.Width / Math.Max(1, _selectionPixels.Width);
+            var scaleY = _selection.Height / Math.Max(1, _selectionPixels.Height);
+            var startIndex = MarkupCanvas.Children.Count;
+
+            foreach (var line in lines)
+            {
+                var text = line.Text?.Trim();
+                if (string.IsNullOrWhiteSpace(text))
+                    continue;
+
+                var words = line.Words;
+                if (words.Count == 0)
+                    continue;
+
+                var leftPixel = words.Min(word => word.BoundingRect.X);
+                var topPixel = words.Min(word => word.BoundingRect.Y);
+                var rightPixel = words.Max(word =>
+                    word.BoundingRect.X + word.BoundingRect.Width);
+                var bottomPixel = words.Max(word =>
+                    word.BoundingRect.Y + word.BoundingRect.Height);
+                var left = _selection.Left + leftPixel * scaleX;
+                var top = _selection.Top + topPixel * scaleY;
+                var lineWidth = Math.Max(1, (rightPixel - leftPixel) * scaleX);
+                var lineHeight = Math.Max(1, (bottomPixel - topPixel) * scaleY);
+                var fontSize = Math.Clamp(
+                    Math.Min(_textFontSize, lineHeight * 72 / 96),
+                    8,
+                    48);
+
+                var textBlock = new WpfTextBlock
+                {
+                    Text = text,
+                    FontFamily = new System.Windows.Media.FontFamily("Segoe UI"),
+                    FontSize = fontSize,
+                    FontWeight = FontWeights.Normal,
+                    Foreground = new SolidColorBrush(_captureColor),
+                    TextWrapping = TextWrapping.NoWrap,
+                    Width = lineWidth,
+                    MaxWidth = Math.Max(
+                        40,
+                        _selection.Right - left)
+                };
+                System.Windows.Automation.AutomationProperties.SetName(
+                    textBlock,
+                    text);
+
+                Canvas.SetLeft(textBlock, Math.Clamp(
+                    left,
+                    _selection.Left,
+                    _selection.Right - 1));
+                Canvas.SetTop(textBlock, Math.Clamp(
+                    top,
+                    _selection.Top,
+                    _selection.Bottom - 1));
+                MarkupCanvas.Children.Add(textBlock);
+                textItems.Add(textBlock);
+            }
+
+            if (textItems.Count == 0)
+            {
+                Toolbar.StatusText = "No text found";
+                return;
+            }
+
+            PushUndoHistory(new CaptureAddManyHistoryEntry(
+                textItems,
+                startIndex));
+            SetSelectedMarkup(textItems[^1]);
+            Toolbar.StatusText =
+                $"OCR added {textItems.Count} text item" +
+                (textItems.Count == 1 ? "" : "s");
+        }
+
         private void PushUndoHistory(CaptureHistoryEntry entry)
         {
             _undoHistory.Add(entry);
@@ -1528,7 +1918,7 @@ namespace ScreenBoxDrawer
                     Directory.CreateDirectory(directory);
 
                 var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(image));
+                encoder.Frames.Add(WicBitmapFrame.Create(image));
                 using var stream = File.Create(path);
                 encoder.Save(stream);
 
@@ -2164,6 +2554,43 @@ namespace ScreenBoxDrawer
                     window.MarkupCanvas.Children.Count);
                 window.MarkupCanvas.Children.Insert(index, _item);
                 window.SetSelectedMarkup(_item);
+            }
+        }
+
+        private sealed class CaptureAddManyHistoryEntry : CaptureHistoryEntry
+        {
+            private readonly IReadOnlyList<UIElement> _items;
+            private readonly int _startIndex;
+
+            public CaptureAddManyHistoryEntry(
+                IEnumerable<UIElement> items,
+                int startIndex)
+            {
+                _items = items.ToList();
+                _startIndex = startIndex;
+            }
+
+            public override void Undo(CaptureWindow window)
+            {
+                foreach (var item in _items)
+                    window.MarkupCanvas.Children.Remove(item);
+
+                window.ClearMarkupSelection();
+            }
+
+            public override void Redo(CaptureWindow window)
+            {
+                for (var index = 0; index < _items.Count; index++)
+                {
+                    var insertIndex = Math.Clamp(
+                        _startIndex + index,
+                        0,
+                        window.MarkupCanvas.Children.Count);
+                    window.MarkupCanvas.Children.Insert(insertIndex, _items[index]);
+                }
+
+                if (_items.Count > 0)
+                    window.SetSelectedMarkup(_items[^1]);
             }
         }
 

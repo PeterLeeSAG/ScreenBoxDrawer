@@ -16,6 +16,7 @@ namespace ScreenBoxDrawer
         public event EventHandler? BrushRequested;
         public event EventHandler? MosaicRequested;
         public event EventHandler? TextRequested;
+        public event EventHandler? OcrRequested;
         public event EventHandler? SelectRequested;
         public event EventHandler? MoveRequested;
         public event EventHandler? DeleteRequested;
@@ -52,6 +53,13 @@ namespace ScreenBoxDrawer
         public MediaColor SelectedColor { get; private set; }
 
         public WpfButton FontSizeButtonControl => FontSizeButton;
+        public WpfButton OcrButtonControl => OcrButton;
+
+        public void SetOcrBusy(bool busy)
+        {
+            OcrButton.IsEnabled = !busy;
+            OcrButton.Opacity = busy ? 0.55 : 1;
+        }
 
         public void SetFontSize(double fontSize)
         {
@@ -114,6 +122,7 @@ namespace ScreenBoxDrawer
             ConfigureLocalTooltip(BrushButton, "Brush");
             ConfigureLocalTooltip(MosaicButton, "Mosaic");
             ConfigureLocalTooltip(TextButton, "Text");
+            ConfigureLocalTooltip(OcrButton, "OCR text");
             ConfigureLocalTooltip(SelectButton, "Select");
             ConfigureLocalTooltip(MoveButton, "Move");
             ConfigureLocalTooltip(DeleteButton, "Delete");
@@ -205,6 +214,11 @@ namespace ScreenBoxDrawer
         private void TextButton_Click(object sender, RoutedEventArgs e)
         {
             TextRequested?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void OcrButton_Click(object sender, RoutedEventArgs e)
+        {
+            OcrRequested?.Invoke(this, EventArgs.Empty);
         }
 
         private void SelectButton_Click(object sender, RoutedEventArgs e)

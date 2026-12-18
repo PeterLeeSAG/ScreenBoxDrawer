@@ -115,6 +115,17 @@
                                Foreground="#555555"
                                VerticalAlignment="Center"/>
                 </Button>
+                <Button x:Name="OcrButton"
+                        Width="40" Height="38"
+                        Margin="2,0"
+                        Padding="6"
+                        Click="OcrButton_Click">
+                    <TextBlock Text="OCR"
+                               FontSize="10"
+                               FontWeight="SemiBold"
+                               Foreground="#555555"
+                               VerticalAlignment="Center"/>
+                </Button>
 
                 <Border Width="1" Height="26"
                         Margin="8,4"
