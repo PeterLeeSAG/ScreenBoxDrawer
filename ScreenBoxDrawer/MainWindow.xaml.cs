@@ -53,6 +53,7 @@ namespace ScreenBoxDrawer
 
         public bool IsDrawingArmed => _armedTool != DrawingTool.None;
         public bool CaptureModeActive => _captureModeActive;
+        public int BoxCountForProof => _boxes.Count;
 
         public void SetCaptureModeActive(bool active)
         {
@@ -257,7 +258,15 @@ namespace ScreenBoxDrawer
                 DisposeShape(box);
                 NativeMethods.ReleaseCapture();
                 ToggleOverlayClickThrough(true);
-                Hide();
+                if (_boxes.Count > 0)
+                {
+                    Show();
+                    Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    Hide();
+                }
                 return;
             }
 
