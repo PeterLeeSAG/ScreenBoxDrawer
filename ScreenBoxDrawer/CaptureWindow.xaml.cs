@@ -41,8 +41,14 @@ namespace ScreenBoxDrawer
         private DrawingRectangle _selectionPixels;
         private Shape? _activeMarkup;
         private WpfTextBox? _activeTextBox;
+        private WpfTextBlock? _editingTextBlock;
+        private UIElement? _selectedMarkup;
         private bool _isSelecting;
         private bool _isMarking;
+        private bool _isMoving;
+        private System.Windows.Point _moveStart;
+        private System.Windows.Point _moveLast;
+        private System.Windows.Point _moveOriginalPosition;
         private CapturePhase _phase = CapturePhase.Select;
         private CaptureMarkupTool _markupTool = CaptureMarkupTool.Line;
         private double _drawingThickness = 3;
@@ -51,6 +57,8 @@ namespace ScreenBoxDrawer
             System.Windows.Media.Colors.Red;
         private readonly string _captureSaveFolder;
         private string? _lastSavedPath;
+        private readonly List<CaptureHistoryEntry> _undoHistory = new();
+        private readonly List<CaptureHistoryEntry> _redoHistory = new();
 
 
         public CaptureWindow(AppSettings settings)
@@ -68,7 +76,11 @@ namespace ScreenBoxDrawer
             Toolbar.BrushRequested += (_, _) => SetMarkupTool(CaptureMarkupTool.Brush);
             Toolbar.MosaicRequested += (_, _) => SetMarkupTool(CaptureMarkupTool.Mosaic);
             Toolbar.TextRequested += (_, _) => SetMarkupTool(CaptureMarkupTool.Text);
+            Toolbar.SelectRequested += (_, _) => SetMarkupTool(CaptureMarkupTool.Select);
+            Toolbar.MoveRequested += (_, _) => SetMarkupTool(CaptureMarkupTool.Move);
+            Toolbar.DeleteRequested += DeleteSelectedMarkup;
             Toolbar.UndoRequested += UndoMarkup;
+            Toolbar.RedoRequested += RedoMarkup;
             Toolbar.CopyRequested += CopyButton_Click;
             Toolbar.SaveRequested += SaveButton_Click;
             Toolbar.SaveAsRequested += SaveAsButton_Click;
@@ -77,6 +89,7 @@ namespace ScreenBoxDrawer
             Toolbar.ThicknessChanged += (_, args) =>
             {
                 _drawingThickness = args.Thickness;
+                ApplyThicknessToSelectedMarkup(args.Thickness);
                 Toolbar.StatusText = $"Drawing thickness: {args.Thickness:0}";
             };
             Toolbar.FontSizeMenuRequested += ToggleFontSizeMenu;
@@ -85,6 +98,7 @@ namespace ScreenBoxDrawer
                 _textFontSize = args.FontSize;
                 if (_activeTextBox != null)
                     _activeTextBox.FontSize = args.FontSize;
+                ApplyFontSizeToSelectedMarkup(args.FontSize);
                 Toolbar.StatusText = $"Text size: {args.FontSize:0} pt";
             };
             Toolbar.ColorChanged += (_, args) =>
@@ -93,6 +107,7 @@ namespace ScreenBoxDrawer
                 if (_activeTextBox != null)
                     _activeTextBox.Foreground =
                         new SolidColorBrush(args.Color);
+                ApplyColorToSelectedMarkup(args.Color);
                 Toolbar.StatusText = "Color changed";
             };
             (_desktopImage, _screenBounds) = CaptureDesktop();
@@ -146,6 +161,11 @@ namespace ScreenBoxDrawer
                 RootGrid.CaptureMouse();
                 UpdateSelectionVisual(CreateBounds(_dragStart, _dragStart));
             }
+            else if (_markupTool == CaptureMarkupTool.Select ||
+                     _markupTool == CaptureMarkupTool.Move)
+            {
+                HandleSelectionPointerDown(e);
+            }
             else if (_markupTool != CaptureMarkupTool.None)
             {
                 _dragStart = ClampToSelection(e.GetPosition(RootGrid));
@@ -174,6 +194,17 @@ namespace ScreenBoxDrawer
                 UpdateSelectionVisual(CreateBounds(
                     _dragStart,
                     ClampToWindow(e.GetPosition(RootGrid))));
+            }
+            else if (_isMoving && _selectedMarkup != null)
+            {
+                var point = ClampToSelection(e.GetPosition(RootGrid));
+                var deltaX = point.X - _moveLast.X;
+                var deltaY = point.Y - _moveLast.Y;
+                if (Math.Abs(deltaX) >= 0.1 || Math.Abs(deltaY) >= 0.1)
+                {
+                    MoveSelectedMarkupBy(deltaX, deltaY);
+                    _moveLast = point;
+                }
             }
             else if (_isMarking && _activeMarkup != null)
             {
@@ -207,6 +238,23 @@ namespace ScreenBoxDrawer
                     GetCursorPosition());
                 CompleteSelection();
             }
+            else if (_isMoving && _selectedMarkup != null)
+            {
+                _isMoving = false;
+                RootGrid.ReleaseMouseCapture();
+
+                var currentPosition = GetMarkupPosition(_selectedMarkup);
+                if (Distance(_moveOriginalPosition, currentPosition) >= 0.5)
+                {
+                    PushUndoHistory(new CaptureMoveHistoryEntry(
+                        _selectedMarkup,
+                        _moveOriginalPosition,
+                        currentPosition));
+                    UpdateHistoryButtons();
+                    Toolbar.StatusText = "Moved markup";
+                }
+                UpdateMarkupSelectionVisual();
+            }
             else if (_isMarking && _activeMarkup != null)
             {
                 _isMarking = false;
@@ -238,7 +286,17 @@ namespace ScreenBoxDrawer
                     MarkupCanvas.Children.Remove(mosaicPreview);
                     var mosaicImage = CreateMosaicImage(mosaicRect);
                     MarkupCanvas.Children.Add(mosaicImage);
+                    PushUndoHistory(new CaptureAddHistoryEntry(
+                        mosaicImage,
+                        MarkupCanvas.Children.Count - 1));
                 }
+                else
+                {
+                    PushUndoHistory(new CaptureAddHistoryEntry(
+                        _activeMarkup,
+                        MarkupCanvas.Children.IndexOf(_activeMarkup)));
+                }
+                UpdateHistoryButtons();
                 _activeMarkup = null;
             }
 
@@ -587,10 +645,451 @@ namespace ScreenBoxDrawer
             return markup.Width < 2 || markup.Height < 2;
         }
 
+        private void HandleSelectionPointerDown(MouseButtonEventArgs e)
+        {
+            var point = ClampToSelection(e.GetPosition(RootGrid));
+            var item = FindMarkupAtPoint(point);
+            SetSelectedMarkup(item);
+
+            if (item is WpfTextBlock textBlock &&
+                e.ClickCount >= 2)
+            {
+                BeginEditingExistingText(textBlock);
+                e.Handled = true;
+                return;
+            }
+
+            if (item != null &&
+                _markupTool == CaptureMarkupTool.Move)
+            {
+                _isMoving = true;
+                _moveStart = point;
+                _moveLast = point;
+                _moveOriginalPosition = GetMarkupPosition(item);
+                RootGrid.CaptureMouse();
+            }
+
+            Toolbar.StatusText = item == null
+                ? "No markup selected"
+                : _markupTool == CaptureMarkupTool.Move
+                    ? "Drag to move the selected markup"
+                    : "Markup selected";
+            e.Handled = true;
+        }
+
+        private UIElement? FindMarkupAtPoint(System.Windows.Point point)
+        {
+            for (var index = MarkupCanvas.Children.Count - 1; index >= 0; index--)
+            {
+                var item = MarkupCanvas.Children[index];
+                if (item is UIElement element &&
+                    IsPointOnMarkup(element, point))
+                {
+                    return element;
+                }
+            }
+
+            return null;
+        }
+
+        private bool IsPointOnMarkup(UIElement item, System.Windows.Point point)
+        {
+            if (item is WpfLine line)
+                return DistanceFromSegment(
+                    point,
+                    new System.Windows.Point(line.X1, line.Y1),
+                    new System.Windows.Point(line.X2, line.Y2)) <=
+                    Math.Max(6, line.StrokeThickness);
+
+            if (item is WpfPolyline polyline)
+            {
+                for (var index = 1; index < polyline.Points.Count; index++)
+                {
+                    if (DistanceFromSegment(
+                            point,
+                            polyline.Points[index - 1],
+                            polyline.Points[index]) <=
+                        Math.Max(6, polyline.StrokeThickness))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            if (item is WpfPath arrow)
+            {
+                if (arrow.Data == null)
+                    return false;
+
+                var geometry = arrow.Data.Clone();
+                if (geometry == null)
+                    return false;
+
+                var pen = CreatePen(
+                    arrow.Stroke,
+                    Math.Max(arrow.StrokeThickness, 6));
+                return geometry.FillContains(point) ||
+                    geometry.StrokeContains(pen, point);
+            }
+
+            var bounds = GetMarkupBounds(item);
+            return bounds.Contains(point);
+        }
+
+        private static double DistanceFromSegment(
+            System.Windows.Point point,
+            System.Windows.Point start,
+            System.Windows.Point end)
+        {
+            var segmentX = end.X - start.X;
+            var segmentY = end.Y - start.Y;
+            var lengthSquared = segmentX * segmentX + segmentY * segmentY;
+            if (lengthSquared < 0.0001)
+                return Distance(point, start);
+
+            var amount = ((point.X - start.X) * segmentX +
+                          (point.Y - start.Y) * segmentY) / lengthSquared;
+            amount = Math.Clamp(amount, 0, 1);
+            var closest = new System.Windows.Point(
+                start.X + amount * segmentX,
+                start.Y + amount * segmentY);
+            return Distance(point, closest);
+        }
+
+        private void SetSelectedMarkup(UIElement? item)
+        {
+            _selectedMarkup = item;
+            UpdateMarkupSelectionVisual();
+        }
+
+        private void ClearMarkupSelection()
+        {
+            _selectedMarkup = null;
+            UpdateMarkupSelectionVisual();
+        }
+
+        private void UpdateMarkupSelectionVisual()
+        {
+            if (_selectedMarkup == null ||
+                !MarkupCanvas.Children.Contains(_selectedMarkup))
+            {
+                MarkupSelectionBorder.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            var bounds = GetMarkupBounds(_selectedMarkup);
+            if (bounds.Width <= 0 || bounds.Height <= 0)
+            {
+                bounds = new System.Windows.Rect(
+                    bounds.Left - 2,
+                    bounds.Top - 2,
+                    4,
+                    4);
+            }
+
+            var left = Math.Max(_selection.Left, bounds.Left - 4);
+            var top = Math.Max(_selection.Top, bounds.Top - 4);
+            var right = Math.Min(_selection.Right, bounds.Right + 4);
+            var bottom = Math.Min(_selection.Bottom, bounds.Bottom + 4);
+            if (right <= left || bottom <= top)
+            {
+                MarkupSelectionBorder.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            Canvas.SetLeft(MarkupSelectionBorder, left);
+            Canvas.SetTop(MarkupSelectionBorder, top);
+            MarkupSelectionBorder.Width = right - left;
+            MarkupSelectionBorder.Height = bottom - top;
+            MarkupSelectionBorder.Visibility = Visibility.Visible;
+        }
+
+        private System.Windows.Rect GetMarkupBounds(UIElement item)
+        {
+            if (item is WpfLine line)
+            {
+                var left = Math.Min(line.X1, line.X2);
+                var top = Math.Min(line.Y1, line.Y2);
+                return new System.Windows.Rect(
+                    left,
+                    top,
+                    Math.Max(1, Math.Abs(line.X2 - line.X1)),
+                    Math.Max(1, Math.Abs(line.Y2 - line.Y1)));
+            }
+
+            if (item is WpfPolyline polyline)
+            {
+                if (polyline.Points.Count == 0)
+                    return new System.Windows.Rect();
+
+                var left = polyline.Points.Min(point => point.X);
+                var top = polyline.Points.Min(point => point.Y);
+                var right = polyline.Points.Max(point => point.X);
+                var bottom = polyline.Points.Max(point => point.Y);
+                return new System.Windows.Rect(
+                    new System.Windows.Point(left, top),
+                    new System.Windows.Point(
+                        Math.Max(left + 1, right),
+                        Math.Max(top + 1, bottom)));
+            }
+
+            if (item is WpfPath arrow && arrow.Data != null)
+            {
+                var bounds = arrow.Data.Bounds;
+                if (arrow.Data.Transform != null)
+                    bounds = arrow.Data.Transform.TransformBounds(bounds);
+                return new System.Windows.Rect(
+                    bounds.Left,
+                    bounds.Top,
+                    Math.Max(1, bounds.Width),
+                    Math.Max(1, bounds.Height));
+            }
+
+            if (item is WpfImage image)
+            {
+                return new System.Windows.Rect(
+                    Canvas.GetLeft(image),
+                    Canvas.GetTop(image),
+                    image.Width,
+                    image.Height);
+            }
+
+            if (item is WpfTextBlock textBlock)
+            {
+                textBlock.Measure(new System.Windows.Size(
+                    double.PositiveInfinity,
+                    double.PositiveInfinity));
+                return new System.Windows.Rect(
+                    Canvas.GetLeft(textBlock),
+                    Canvas.GetTop(textBlock),
+                    Math.Max(1, textBlock.DesiredSize.Width),
+                    Math.Max(1, textBlock.DesiredSize.Height));
+            }
+
+            if (item is Shape shape)
+            {
+                var left = Canvas.GetLeft(shape);
+                var top = Canvas.GetTop(shape);
+                if (double.IsNaN(left)) left = 0;
+                if (double.IsNaN(top)) top = 0;
+                return new System.Windows.Rect(
+                    left,
+                    top,
+                    shape.Width,
+                    shape.Height);
+            }
+
+            item.Measure(new System.Windows.Size(
+                double.PositiveInfinity,
+                double.PositiveInfinity));
+            return new System.Windows.Rect(
+                Canvas.GetLeft(item),
+                Canvas.GetTop(item),
+                Math.Max(1, item.DesiredSize.Width),
+                Math.Max(1, item.DesiredSize.Height));
+        }
+
+        private System.Windows.Point GetMarkupPosition(UIElement item)
+        {
+            var bounds = GetMarkupBounds(item);
+            return bounds.TopLeft;
+        }
+
+        private void MoveSelectedMarkupBy(double deltaX, double deltaY)
+        {
+            if (_selectedMarkup == null)
+                return;
+
+            var bounds = GetMarkupBounds(_selectedMarkup);
+            deltaX = Math.Clamp(
+                deltaX,
+                _selection.Left - bounds.Left,
+                _selection.Right - bounds.Right);
+            deltaY = Math.Clamp(
+                deltaY,
+                _selection.Top - bounds.Top,
+                _selection.Bottom - bounds.Bottom);
+
+            if (Math.Abs(deltaX) < 0.1 && Math.Abs(deltaY) < 0.1)
+                return;
+
+            MoveMarkupBy(_selectedMarkup, deltaX, deltaY);
+            UpdateMarkupSelectionVisual();
+        }
+
+        private void MoveSelectedMarkupTo(System.Windows.Point position)
+        {
+            if (_selectedMarkup == null)
+                return;
+
+            var current = GetMarkupPosition(_selectedMarkup);
+            MoveMarkupBy(
+                _selectedMarkup,
+                position.X - current.X,
+                position.Y - current.Y);
+            UpdateMarkupSelectionVisual();
+        }
+
+        private void MoveMarkupBy(UIElement item, double deltaX, double deltaY)
+        {
+            if (item is WpfLine line)
+            {
+                line.X1 += deltaX;
+                line.Y1 += deltaY;
+                line.X2 += deltaX;
+                line.Y2 += deltaY;
+                return;
+            }
+
+            if (item is WpfPolyline polyline)
+            {
+                for (var index = 0; index < polyline.Points.Count; index++)
+                {
+                    polyline.Points[index] = new System.Windows.Point(
+                        polyline.Points[index].X + deltaX,
+                        polyline.Points[index].Y + deltaY);
+                }
+                return;
+            }
+
+            if (item is WpfPath arrow)
+            {
+                var geometry = arrow.Data?.Clone();
+                if (geometry != null)
+                {
+                    var matrix = geometry.Transform?.Value ??
+                        Matrix.Identity;
+                    matrix.OffsetX += deltaX;
+                    matrix.OffsetY += deltaY;
+                    geometry.Transform = new MatrixTransform(matrix);
+                    arrow.Data = geometry;
+                }
+                return;
+            }
+
+            if (item is WpfImage mosaicImage)
+            {
+                var left = Canvas.GetLeft(mosaicImage);
+                var top = Canvas.GetTop(mosaicImage);
+                if (double.IsNaN(left)) left = 0;
+                if (double.IsNaN(top)) top = 0;
+
+                Canvas.SetLeft(mosaicImage, left + deltaX);
+                Canvas.SetTop(mosaicImage, top + deltaY);
+                RefreshMosaicImage(mosaicImage);
+                return;
+            }
+
+            if (item is WpfTextBlock ||
+                item is Shape)
+            {
+                var left = Canvas.GetLeft(item);
+                var top = Canvas.GetTop(item);
+                if (double.IsNaN(left)) left = 0;
+                if (double.IsNaN(top)) top = 0;
+                Canvas.SetLeft(item, left + deltaX);
+                Canvas.SetTop(item, top + deltaY);
+            }
+        }
+
+        private void RefreshMosaicImage(WpfImage mosaicImage)
+        {
+            var left = Canvas.GetLeft(mosaicImage);
+            var top = Canvas.GetTop(mosaicImage);
+            if (double.IsNaN(left)) left = 0;
+            if (double.IsNaN(top)) top = 0;
+
+            var displayRect = new System.Windows.Rect(
+                left,
+                top,
+                mosaicImage.Width,
+                mosaicImage.Height);
+            var refreshed = CreateMosaicImage(displayRect);
+            mosaicImage.Source = refreshed.Source;
+            RenderOptions.SetBitmapScalingMode(
+                mosaicImage,
+                BitmapScalingMode.NearestNeighbor);
+        }
+
+        private void ApplyColorToSelectedMarkup(
+            System.Windows.Media.Color color)
+        {
+            if (_selectedMarkup == null)
+                return;
+
+            var before = CaptureStyleSnapshot.Capture(_selectedMarkup);
+            var brush = new SolidColorBrush(color);
+            switch (_selectedMarkup)
+            {
+                case WpfTextBlock textBlock:
+                    textBlock.Foreground = brush;
+                    break;
+                case WpfPath arrow:
+                    arrow.Stroke = brush;
+                    arrow.Fill = brush;
+                    break;
+                case Shape shape:
+                    shape.Stroke = brush;
+                    break;
+            }
+            var after = CaptureStyleSnapshot.Capture(_selectedMarkup);
+            if (!before.Equals(after))
+            {
+                PushUndoHistory(new CaptureStyleHistoryEntry(
+                    _selectedMarkup,
+                    before,
+                    after));
+            }
+            UpdateMarkupSelectionVisual();
+        }
+
+        private void ApplyThicknessToSelectedMarkup(double thickness)
+        {
+            if (_selectedMarkup is not Shape shape)
+                return;
+
+            var before = CaptureStyleSnapshot.Capture(_selectedMarkup);
+            shape.StrokeThickness = thickness;
+            var after = CaptureStyleSnapshot.Capture(_selectedMarkup);
+            if (!before.Equals(after))
+            {
+                PushUndoHistory(new CaptureStyleHistoryEntry(
+                    _selectedMarkup,
+                    before,
+                    after));
+            }
+            UpdateMarkupSelectionVisual();
+        }
+
+        private void ApplyFontSizeToSelectedMarkup(double fontSize)
+        {
+            if (_selectedMarkup is not WpfTextBlock textBlock)
+                return;
+
+            var before = CaptureStyleSnapshot.Capture(textBlock);
+            textBlock.FontSize = fontSize;
+            var after = CaptureStyleSnapshot.Capture(textBlock);
+            if (!before.Equals(after))
+            {
+                PushUndoHistory(new CaptureStyleHistoryEntry(
+                    textBlock,
+                    before,
+                    after));
+            }
+            UpdateMarkupSelectionVisual();
+        }
+
         private void SetMarkupTool(CaptureMarkupTool tool)
         {
             if (tool != CaptureMarkupTool.Text)
                 CommitActiveTextEntry();
+
+            if (tool != CaptureMarkupTool.Select &&
+                tool != CaptureMarkupTool.Move)
+            {
+                ClearMarkupSelection();
+            }
 
             _markupTool = tool;
             Toolbar.SetSelectedTool(tool);
@@ -726,6 +1225,64 @@ namespace ScreenBoxDrawer
             _activeTextBox = null;
 
             var text = textBox.Text.TrimEnd('\r', '\n');
+            if (_editingTextBlock != null)
+            {
+                var original = _editingTextBlock;
+                _editingTextBlock = null;
+
+                MarkupCanvas.Children.Remove(textBox);
+                if (text.Length == 0)
+                {
+                    var removedOriginalIndex = MarkupCanvas.Children.IndexOf(original);
+                    MarkupCanvas.Children.Remove(original);
+                    if (removedOriginalIndex >= 0)
+                        PushUndoHistory(new CaptureRemoveHistoryEntry(
+                            original,
+                            removedOriginalIndex));
+                    ClearMarkupSelection();
+                    UpdateHistoryButtons();
+                    return;
+                }
+
+                var textBlock = new WpfTextBlock
+                {
+                    Text = text,
+                    FontFamily = original.FontFamily,
+                    FontSize = original.FontSize,
+                    FontWeight = original.FontWeight,
+                    Foreground = original.Foreground,
+                    TextWrapping = TextWrapping.NoWrap
+                };
+                Canvas.SetLeft(textBlock, Canvas.GetLeft(original));
+                Canvas.SetTop(textBlock, Canvas.GetTop(original));
+                textBlock.MaxWidth = Math.Max(
+                    40,
+                    _selection.Right - Canvas.GetLeft(original));
+
+                var replacedOriginalIndex = MarkupCanvas.Children.IndexOf(original);
+                if (replacedOriginalIndex >= 0)
+                {
+                    MarkupCanvas.Children.Remove(original);
+                    MarkupCanvas.Children.Insert(replacedOriginalIndex, textBlock);
+                }
+                else
+                {
+                    MarkupCanvas.Children.Add(textBlock);
+                }
+
+                if (!string.Equals(original.Text, text, StringComparison.Ordinal))
+                {
+                    PushUndoHistory(new CaptureReplaceTextHistoryEntry(
+                        original,
+                        textBlock,
+                        replacedOriginalIndex >= 0 ? replacedOriginalIndex : MarkupCanvas.Children.Count - 1));
+                }
+
+                SetSelectedMarkup(textBlock);
+                UpdateHistoryButtons();
+                return;
+            }
+
             var index = MarkupCanvas.Children.IndexOf(textBox);
             MarkupCanvas.Children.Remove(textBox);
 
@@ -747,6 +1304,12 @@ namespace ScreenBoxDrawer
                     MarkupCanvas.Children.Insert(index, textBlock);
                 else
                     MarkupCanvas.Children.Add(textBlock);
+
+                PushUndoHistory(new CaptureAddHistoryEntry(
+                    textBlock,
+                    MarkupCanvas.Children.IndexOf(textBlock)));
+                SetSelectedMarkup(textBlock);
+                UpdateHistoryButtons();
             }
         }
 
@@ -758,6 +1321,62 @@ namespace ScreenBoxDrawer
             var textBox = _activeTextBox;
             _activeTextBox = null;
             MarkupCanvas.Children.Remove(textBox);
+            _editingTextBlock = null;
+        }
+
+        private void BeginEditingExistingText(WpfTextBlock textBlock)
+        {
+            CommitActiveTextEntry();
+
+            var textBox = new WpfTextBox
+            {
+                Text = textBlock.Text,
+                FontFamily = textBlock.FontFamily,
+                FontSize = textBlock.FontSize,
+                Foreground = textBlock.Foreground,
+                Background = new SolidColorBrush(
+                    System.Windows.Media.Color.FromArgb(230, 255, 255, 255)),
+                BorderBrush = textBlock.Foreground as MediaBrush
+                    ?? new SolidColorBrush(_captureColor),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(4),
+                MinWidth = Math.Max(80, textBlock.ActualWidth + 16),
+                MaxWidth = Math.Max(80, _selection.Right - Canvas.GetLeft(textBlock)),
+                TextWrapping = TextWrapping.Wrap,
+                AcceptsReturn = true,
+                AcceptsTab = false
+            };
+
+            Canvas.SetLeft(textBox, Canvas.GetLeft(textBlock));
+            Canvas.SetTop(textBox, Canvas.GetTop(textBlock));
+            MarkupCanvas.Children.Add(textBox);
+            _activeTextBox = textBox;
+            _editingTextBlock = textBlock;
+
+            textBox.KeyDown += TextEntry_KeyDown;
+            textBox.LostKeyboardFocus += TextEntry_LostKeyboardFocus;
+            Dispatcher.BeginInvoke(
+                new Action(() =>
+                {
+                    textBox.Focus();
+                    textBox.CaretIndex = textBox.Text.Length;
+                    textBox.SelectAll();
+                }),
+                System.Windows.Threading.DispatcherPriority.Input);
+        }
+
+        private void PushUndoHistory(CaptureHistoryEntry entry)
+        {
+            _undoHistory.Add(entry);
+            _redoHistory.Clear();
+            UpdateHistoryButtons();
+        }
+
+        private void UpdateHistoryButtons()
+        {
+            Toolbar.SetUndoRedoEnabled(
+                _undoHistory.Count > 0,
+                _redoHistory.Count > 0);
         }
 
         private void UndoMarkup(object? sender, EventArgs e)
@@ -779,12 +1398,82 @@ namespace ScreenBoxDrawer
                 return;
             }
 
-            if (MarkupCanvas.Children.Count > 0)
+            if (_isMoving)
             {
-                MarkupCanvas.Children.RemoveAt(
-                    MarkupCanvas.Children.Count - 1);
-                Toolbar.StatusText = "Undid markup";
+                _isMoving = false;
+                RootGrid.ReleaseMouseCapture();
+                if (_selectedMarkup != null)
+                    MoveSelectedMarkupTo(_moveOriginalPosition);
+                UpdateMarkupSelectionVisual();
+                Toolbar.StatusText = "Canceled move";
+                return;
             }
+
+            if (_undoHistory.Count == 0)
+            {
+                Toolbar.StatusText = "Nothing to undo";
+                UpdateHistoryButtons();
+                return;
+            }
+
+            var entry = _undoHistory[^1];
+            _undoHistory.RemoveAt(_undoHistory.Count - 1);
+            entry.Undo(this);
+            _redoHistory.Add(entry);
+            UpdateHistoryButtons();
+            Toolbar.StatusText = "Undo";
+        }
+
+        private void RedoMarkup(object? sender, EventArgs e)
+        {
+            if (_activeTextBox != null)
+                CommitActiveTextEntry();
+
+            if (_isMarking && _activeMarkup != null)
+            {
+                Toolbar.StatusText = "Finish the markup before redo";
+                return;
+            }
+
+            if (_redoHistory.Count == 0)
+            {
+                Toolbar.StatusText = "Nothing to redo";
+                UpdateHistoryButtons();
+                return;
+            }
+
+            var entry = _redoHistory[^1];
+            _redoHistory.RemoveAt(_redoHistory.Count - 1);
+            entry.Redo(this);
+            _undoHistory.Add(entry);
+            UpdateHistoryButtons();
+            Toolbar.StatusText = "Redo";
+        }
+
+        private void DeleteSelectedMarkup(object? sender, EventArgs e)
+        {
+            if (_activeTextBox != null)
+                CommitActiveTextEntry();
+
+            if (_selectedMarkup == null)
+            {
+                Toolbar.StatusText = "Select an item to delete";
+                return;
+            }
+
+            var item = _selectedMarkup;
+            var index = MarkupCanvas.Children.IndexOf(item);
+            if (index < 0)
+            {
+                ClearMarkupSelection();
+                return;
+            }
+
+            MarkupCanvas.Children.Remove(item);
+            ClearMarkupSelection();
+            PushUndoHistory(new CaptureRemoveHistoryEntry(item, index));
+            UpdateHistoryButtons();
+            Toolbar.StatusText = "Deleted markup";
         }
 
         private bool TryCopySelection()
@@ -921,6 +1610,33 @@ namespace ScreenBoxDrawer
 
         private void Window_KeyDown(object sender, WpfKeyEventArgs e)
         {
+            if ((Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+            {
+                if (e.Key == Key.Z)
+                {
+                    UndoMarkup(sender, EventArgs.Empty);
+                    e.Handled = true;
+                    return;
+                }
+
+                if (e.Key == Key.Y ||
+                    ((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift &&
+                     e.Key == Key.Z))
+                {
+                    RedoMarkup(sender, EventArgs.Empty);
+                    e.Handled = true;
+                    return;
+                }
+            }
+
+            if ((e.Key == Key.Delete || e.Key == Key.Back) &&
+                _activeTextBox == null)
+            {
+                DeleteSelectedMarkup(sender, EventArgs.Empty);
+                e.Handled = true;
+                return;
+            }
+
             if (e.Key == Key.Escape)
             {
                 if (FontSizeMenu.Visibility == Visibility.Visible)
@@ -1021,13 +1737,17 @@ namespace ScreenBoxDrawer
                         var geometry = arrow.Data?.Clone();
                         if (geometry != null)
                         {
-                            geometry.Transform = new MatrixTransform(
+                            var renderTransform = new Matrix(
                                 scaleX,
                                 0,
                                 0,
                                 scaleY,
                                 -_selection.Left * scaleX,
                                 -_selection.Top * scaleY);
+                            var existingTransform =
+                                geometry.Transform?.Value ?? Matrix.Identity;
+                            geometry.Transform = new MatrixTransform(
+                                existingTransform * renderTransform);
                             context.DrawGeometry(
                                 arrow.Fill,
                                 pen,
@@ -1410,6 +2130,294 @@ namespace ScreenBoxDrawer
             image.EndInit();
             image.Freeze();
             return (image, bounds);
+        }
+
+        private abstract class CaptureHistoryEntry
+        {
+            public abstract void Undo(CaptureWindow window);
+            public abstract void Redo(CaptureWindow window);
+        }
+
+        private sealed class CaptureAddHistoryEntry : CaptureHistoryEntry
+        {
+            private readonly UIElement _item;
+            private readonly int _index;
+
+            public CaptureAddHistoryEntry(UIElement item, int index)
+            {
+                _item = item;
+                _index = index;
+            }
+
+            public override void Undo(CaptureWindow window)
+            {
+                window.MarkupCanvas.Children.Remove(_item);
+                if (ReferenceEquals(window._selectedMarkup, _item))
+                    window.ClearMarkupSelection();
+            }
+
+            public override void Redo(CaptureWindow window)
+            {
+                var index = Math.Clamp(
+                    _index,
+                    0,
+                    window.MarkupCanvas.Children.Count);
+                window.MarkupCanvas.Children.Insert(index, _item);
+                window.SetSelectedMarkup(_item);
+            }
+        }
+
+        private sealed class CaptureRemoveHistoryEntry : CaptureHistoryEntry
+        {
+            private readonly UIElement _item;
+            private readonly int _index;
+
+            public CaptureRemoveHistoryEntry(UIElement item, int index)
+            {
+                _item = item;
+                _index = index;
+            }
+
+            public override void Undo(CaptureWindow window)
+            {
+                var index = Math.Clamp(
+                    _index,
+                    0,
+                    window.MarkupCanvas.Children.Count);
+                window.MarkupCanvas.Children.Insert(index, _item);
+                window.SetSelectedMarkup(_item);
+            }
+
+            public override void Redo(CaptureWindow window)
+            {
+                window.MarkupCanvas.Children.Remove(_item);
+                if (ReferenceEquals(window._selectedMarkup, _item))
+                    window.ClearMarkupSelection();
+            }
+        }
+
+        private sealed class CaptureMoveHistoryEntry : CaptureHistoryEntry
+        {
+            private readonly UIElement _item;
+            private readonly System.Windows.Point _oldPosition;
+            private readonly System.Windows.Point _newPosition;
+
+            public CaptureMoveHistoryEntry(
+                UIElement item,
+                System.Windows.Point oldPosition,
+                System.Windows.Point newPosition)
+            {
+                _item = item;
+                _oldPosition = oldPosition;
+                _newPosition = newPosition;
+            }
+
+            public override void Undo(CaptureWindow window)
+            {
+                window.SetSelectedMarkup(_item);
+                var current = window.GetMarkupPosition(_item);
+                window.MoveMarkupBy(
+                    _item,
+                    _oldPosition.X - current.X,
+                    _oldPosition.Y - current.Y);
+                window.UpdateMarkupSelectionVisual();
+            }
+
+            public override void Redo(CaptureWindow window)
+            {
+                window.SetSelectedMarkup(_item);
+                var current = window.GetMarkupPosition(_item);
+                window.MoveMarkupBy(
+                    _item,
+                    _newPosition.X - current.X,
+                    _newPosition.Y - current.Y);
+                window.UpdateMarkupSelectionVisual();
+            }
+        }
+
+        private sealed class CaptureReplaceTextHistoryEntry : CaptureHistoryEntry
+        {
+            private readonly WpfTextBlock _oldItem;
+            private readonly WpfTextBlock _newItem;
+            private readonly int _index;
+
+            public CaptureReplaceTextHistoryEntry(
+                WpfTextBlock oldItem,
+                WpfTextBlock newItem,
+                int index)
+            {
+                _oldItem = oldItem;
+                _newItem = newItem;
+                _index = index;
+            }
+
+            public override void Undo(CaptureWindow window)
+            {
+                window.MarkupCanvas.Children.Remove(_newItem);
+                var index = Math.Clamp(
+                    _index,
+                    0,
+                    window.MarkupCanvas.Children.Count);
+                window.MarkupCanvas.Children.Insert(index, _oldItem);
+                window.SetSelectedMarkup(_oldItem);
+            }
+
+            public override void Redo(CaptureWindow window)
+            {
+                window.MarkupCanvas.Children.Remove(_oldItem);
+                var index = Math.Clamp(
+                    _index,
+                    0,
+                    window.MarkupCanvas.Children.Count);
+                window.MarkupCanvas.Children.Insert(index, _newItem);
+                window.SetSelectedMarkup(_newItem);
+            }
+        }
+
+        private sealed class CaptureStyleHistoryEntry : CaptureHistoryEntry
+        {
+            private readonly UIElement _item;
+            private readonly CaptureStyleSnapshot _before;
+            private readonly CaptureStyleSnapshot _after;
+
+            public CaptureStyleHistoryEntry(
+                UIElement item,
+                CaptureStyleSnapshot before,
+                CaptureStyleSnapshot after)
+            {
+                _item = item;
+                _before = before;
+                _after = after;
+            }
+
+            public override void Undo(CaptureWindow window)
+            {
+                _before.Apply(_item);
+                window.SetSelectedMarkup(_item);
+            }
+
+            public override void Redo(CaptureWindow window)
+            {
+                _after.Apply(_item);
+                window.SetSelectedMarkup(_item);
+            }
+        }
+
+        private sealed class CaptureStyleSnapshot : IEquatable<CaptureStyleSnapshot>
+        {
+            public CaptureStyleSnapshot(
+                MediaBrush? stroke,
+                MediaBrush? fill,
+                double strokeThickness,
+                MediaBrush? foreground,
+                double fontSize)
+            {
+                Stroke = stroke;
+                Fill = fill;
+                StrokeThickness = strokeThickness;
+                Foreground = foreground;
+                FontSize = fontSize;
+                StrokeSignature = GetBrushSignature(stroke);
+                FillSignature = GetBrushSignature(fill);
+                ForegroundSignature = GetBrushSignature(foreground);
+            }
+
+            public MediaBrush? Stroke { get; }
+            public MediaBrush? Fill { get; }
+            public double StrokeThickness { get; }
+            public MediaBrush? Foreground { get; }
+            public double FontSize { get; }
+            private string StrokeSignature { get; }
+            private string FillSignature { get; }
+            private string ForegroundSignature { get; }
+
+            public static CaptureStyleSnapshot Capture(UIElement item)
+            {
+                if (item is WpfTextBlock textBlock)
+                {
+                    return new CaptureStyleSnapshot(
+                        null,
+                        null,
+                        0,
+                        textBlock.Foreground,
+                        textBlock.FontSize);
+                }
+
+                if (item is Shape shape)
+                {
+                    return new CaptureStyleSnapshot(
+                        shape.Stroke,
+                        shape.Fill,
+                        shape.StrokeThickness,
+                        null,
+                        0);
+                }
+
+                return new CaptureStyleSnapshot(
+                    null,
+                    null,
+                    0,
+                    null,
+                    0);
+            }
+
+            public void Apply(UIElement item)
+            {
+                if (item is WpfTextBlock textBlock)
+                {
+                    textBlock.Foreground = Foreground ?? textBlock.Foreground;
+                    if (FontSize > 0)
+                        textBlock.FontSize = FontSize;
+                    return;
+                }
+
+                if (item is Shape shape)
+                {
+                    shape.Stroke = Stroke;
+                    shape.Fill = Fill;
+                    if (StrokeThickness > 0)
+                        shape.StrokeThickness = StrokeThickness;
+                }
+            }
+
+            public bool Equals(CaptureStyleSnapshot? other)
+            {
+                if (other == null)
+                    return false;
+
+                return StrokeSignature == other.StrokeSignature &&
+                    FillSignature == other.FillSignature &&
+                    Math.Abs(StrokeThickness - other.StrokeThickness) < 0.01 &&
+                    ForegroundSignature == other.ForegroundSignature &&
+                    Math.Abs(FontSize - other.FontSize) < 0.01;
+            }
+
+            public override bool Equals(object? obj)
+            {
+                return Equals(obj as CaptureStyleSnapshot);
+            }
+
+            public override int GetHashCode()
+            {
+                return HashCode.Combine(
+                    StrokeSignature,
+                    FillSignature,
+                    StrokeThickness,
+                    ForegroundSignature,
+                    FontSize);
+            }
+
+            private static string GetBrushSignature(MediaBrush? brush)
+            {
+                if (brush is SolidColorBrush solid)
+                {
+                    var color = solid.Color;
+                    return
+                        $"{color.A:X2}{color.R:X2}{color.G:X2}{color.B:X2}";
+                }
+
+                return brush?.ToString() ?? string.Empty;
+            }
         }
 
         [StructLayout(LayoutKind.Sequential)]

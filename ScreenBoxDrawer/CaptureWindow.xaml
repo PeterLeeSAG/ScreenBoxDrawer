@@ -40,6 +40,18 @@
         <Canvas x:Name="MarkupCanvas"
                 Panel.ZIndex="30"
                 IsHitTestVisible="True"/>
+        <Canvas x:Name="MarkupSelectionCanvas"
+                Panel.ZIndex="31"
+                IsHitTestVisible="False"
+                ClipToBounds="True">
+            <Rectangle x:Name="MarkupSelectionBorder"
+                       Stroke="#FF1976D2"
+                       StrokeThickness="1.5"
+                       StrokeDashArray="3 2"
+                       Fill="#1A1976D2"
+                       Visibility="Collapsed"
+                       IsHitTestVisible="False"/>
+        </Canvas>
 
         <Canvas x:Name="ToolbarHost"
                 Panel.ZIndex="100"

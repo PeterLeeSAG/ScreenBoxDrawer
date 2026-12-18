@@ -120,12 +120,81 @@
                         Margin="8,4"
                         Background="#D0D0D0"/>
 
+                <Button x:Name="SelectButton"
+                        Width="40" Height="38"
+                        Margin="2,0"
+                        Padding="6"
+                        Click="SelectButton_Click">
+                    <TextBlock Text="⌖"
+                               FontSize="20"
+                               Foreground="#555555"
+                               VerticalAlignment="Center"/>
+                </Button>
+                <Button x:Name="MoveButton"
+                        Width="40" Height="38"
+                        Margin="2,0"
+                        Padding="6"
+                        Click="MoveButton_Click">
+                    <Viewbox>
+                        <Canvas Width="24" Height="24">
+                            <Line X1="9" Y1="12" X2="3" Y2="12"
+                                  Stroke="#555555" StrokeThickness="1.8"/>
+                            <Line X1="6" Y1="9" X2="3" Y2="12"
+                                  Stroke="#555555" StrokeThickness="1.8"/>
+                            <Line X1="6" Y1="15" X2="3" Y2="12"
+                                  Stroke="#555555" StrokeThickness="1.8"/>
+                            <Line X1="15" Y1="12" X2="21" Y2="12"
+                                  Stroke="#555555" StrokeThickness="1.8"/>
+                            <Line X1="18" Y1="9" X2="21" Y2="12"
+                                  Stroke="#555555" StrokeThickness="1.8"/>
+                            <Line X1="18" Y1="15" X2="21" Y2="12"
+                                  Stroke="#555555" StrokeThickness="1.8"/>
+                            <Line X1="12" Y1="9" X2="12" Y2="3"
+                                  Stroke="#555555" StrokeThickness="1.8"/>
+                            <Line X1="9" Y1="6" X2="12" Y2="3"
+                                  Stroke="#555555" StrokeThickness="1.8"/>
+                            <Line X1="15" Y1="6" X2="12" Y2="3"
+                                  Stroke="#555555" StrokeThickness="1.8"/>
+                            <Line X1="12" Y1="15" X2="12" Y2="21"
+                                  Stroke="#555555" StrokeThickness="1.8"/>
+                            <Line X1="9" Y1="18" X2="12" Y2="21"
+                                  Stroke="#555555" StrokeThickness="1.8"/>
+                            <Line X1="15" Y1="18" X2="12" Y2="21"
+                                  Stroke="#555555" StrokeThickness="1.8"/>
+                        </Canvas>
+                    </Viewbox>
+                </Button>
+                <Button x:Name="DeleteButton"
+                        Width="40" Height="38"
+                        Margin="2,0"
+                        Padding="6"
+                        Click="DeleteButton_Click">
+                    <TextBlock Text="🗑"
+                               FontSize="18"
+                               Foreground="#555555"
+                               VerticalAlignment="Center"/>
+                </Button>
+
+                <Border Width="1" Height="26"
+                        Margin="8,4"
+                        Background="#D0D0D0"/>
+
                 <Button x:Name="UndoButton"
                         Width="40" Height="38"
                         Margin="2,0"
                         Padding="6"
                         Click="UndoButton_Click">
                     <TextBlock Text="↶"
+                               FontSize="24"
+                               Foreground="#555555"
+                               VerticalAlignment="Center"/>
+                </Button>
+                <Button x:Name="RedoButton"
+                        Width="40" Height="38"
+                        Margin="2,0"
+                        Padding="6"
+                        Click="RedoButton_Click">
+                    <TextBlock Text="↷"
                                FontSize="24"
                                Foreground="#555555"
                                VerticalAlignment="Center"/>

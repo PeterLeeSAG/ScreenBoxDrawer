@@ -16,7 +16,8 @@ foreground.
 - Capture and freeze a rectangular area of the virtual desktop.
 - Annotate a frozen capture with lines, arrows, boxes, circles, mosaics, brushes, and
   text.
-- Undo the most recent captured markup.
+- Select, move, delete, and re-edit existing captured markup.
+- Undo and redo captured markup actions.
 - Choose drawing thickness and text font size from the capture toolbar.
 - Choose markup colors from the capture toolbar.
 - Copy an annotated capture to the clipboard.
@@ -83,10 +84,16 @@ selection is near an edge.
 Choose **Line**, **Arrow**, **Box**, **Circle**, **Brush**, or **Text**,
 adjust drawing thickness and text size, and select a color in the toolbar.
 Drag inside the frozen image to draw. For text, click inside the capture and
-type, then press Enter or move focus away to place the text. Use **Undo** to
-remove the latest markup. Use **Copy** or the app icon to place the annotated
-capture on the clipboard. Press **Escape** or choose **Close** to leave capture
-mode.
+type, then press Enter or move focus away to place the text.
+
+Use **Select** to choose an existing item, **Move** to drag it within the
+captured area, or **Delete** to remove it. Mosaic areas are regenerated from
+the frozen screenshot at their new location after moving. Double-click a text
+item to edit its text. Use **Undo** and **Redo**, or `Ctrl+Z` and `Ctrl+Y`, to
+reverse and restore add, move, delete, text-edit, and style actions.
+
+Use **Copy** or the app icon to place the annotated capture on the clipboard.
+Press **Escape** or choose **Close** to leave capture mode.
 
 ## Configure the application
 

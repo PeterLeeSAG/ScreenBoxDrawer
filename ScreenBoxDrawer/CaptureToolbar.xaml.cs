@@ -16,7 +16,11 @@ namespace ScreenBoxDrawer
         public event EventHandler? BrushRequested;
         public event EventHandler? MosaicRequested;
         public event EventHandler? TextRequested;
+        public event EventHandler? SelectRequested;
+        public event EventHandler? MoveRequested;
+        public event EventHandler? DeleteRequested;
         public event EventHandler? UndoRequested;
+        public event EventHandler? RedoRequested;
         public event EventHandler? CopyRequested;
         public event EventHandler? SaveRequested;
         public event EventHandler? SaveAsRequested;
@@ -33,6 +37,7 @@ namespace ScreenBoxDrawer
             DrawingThickness = 3;
             TextFontSize = 16;
             SelectedColor = System.Windows.Media.Colors.Red;
+            SetUndoRedoEnabled(false, false);
             ConfigureToolbarToolTips();
         }
 
@@ -66,6 +71,14 @@ namespace ScreenBoxDrawer
             SetToolButtonSelected(BrushButton, tool == CaptureMarkupTool.Brush);
             SetToolButtonSelected(MosaicButton, tool == CaptureMarkupTool.Mosaic);
             SetToolButtonSelected(TextButton, tool == CaptureMarkupTool.Text);
+            SetToolButtonSelected(SelectButton, tool == CaptureMarkupTool.Select);
+            SetToolButtonSelected(MoveButton, tool == CaptureMarkupTool.Move);
+        }
+
+        public void SetUndoRedoEnabled(bool undoEnabled, bool redoEnabled)
+        {
+            UndoButton.IsEnabled = undoEnabled;
+            RedoButton.IsEnabled = redoEnabled;
         }
 
         public void SetSelectedColor(MediaColor color)
@@ -101,7 +114,11 @@ namespace ScreenBoxDrawer
             ConfigureLocalTooltip(BrushButton, "Brush");
             ConfigureLocalTooltip(MosaicButton, "Mosaic");
             ConfigureLocalTooltip(TextButton, "Text");
+            ConfigureLocalTooltip(SelectButton, "Select");
+            ConfigureLocalTooltip(MoveButton, "Move");
+            ConfigureLocalTooltip(DeleteButton, "Delete");
             ConfigureLocalTooltip(UndoButton, "Undo");
+            ConfigureLocalTooltip(RedoButton, "Redo");
             ConfigureLocalTooltip(CopyIconButton, "Copy to clipboard");
             ConfigureLocalTooltip(SaveButton, "Save");
             ConfigureLocalTooltip(SaveAsButton, "Save As");
@@ -120,6 +137,9 @@ namespace ScreenBoxDrawer
         private void ConfigureLocalTooltip(WpfButton button, string text)
         {
             button.ToolTip = null;
+            System.Windows.Automation.AutomationProperties.SetName(
+                button,
+                text);
             button.MouseEnter += (_, _) =>
             {
                 CustomTooltipText.Text = text;
@@ -187,9 +207,29 @@ namespace ScreenBoxDrawer
             TextRequested?.Invoke(this, EventArgs.Empty);
         }
 
+        private void SelectButton_Click(object sender, RoutedEventArgs e)
+        {
+            SelectRequested?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void MoveButton_Click(object sender, RoutedEventArgs e)
+        {
+            MoveRequested?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void DeleteButton_Click(object sender, RoutedEventArgs e)
+        {
+            DeleteRequested?.Invoke(this, EventArgs.Empty);
+        }
+
         private void UndoButton_Click(object sender, RoutedEventArgs e)
         {
             UndoRequested?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void RedoButton_Click(object sender, RoutedEventArgs e)
+        {
+            RedoRequested?.Invoke(this, EventArgs.Empty);
         }
 
         private void CopyButton_Click(object sender, RoutedEventArgs e)
@@ -268,7 +308,9 @@ namespace ScreenBoxDrawer
         Circle,
         Brush,
         Mosaic,
-        Text
+        Text,
+        Select,
+        Move
     }
 
     public sealed class CaptureThicknessChangedEventArgs : EventArgs
