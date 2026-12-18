@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Interop;
 using Forms = System.Windows.Forms;
 
 namespace ScreenBoxDrawer
@@ -18,6 +19,7 @@ namespace ScreenBoxDrawer
         private Forms.ContextMenuStrip? _trayMenu;
         private System.Drawing.Icon? _trayIcon;
         private CaptureWindow? _captureWindow;
+        private StartupWindow? _startupWindow;
         private AppSettings _settings = new();
         private Forms.ToolStripMenuItem? _captureMenuItem;
         private bool _captureTransitioning;
@@ -52,6 +54,23 @@ namespace ScreenBoxDrawer
             {
                 Shutdown();
                 return;
+            }
+
+            try
+            {
+                _startupWindow = new StartupWindow();
+                _startupWindow.Show();
+                var splashHandle =
+                    new WindowInteropHelper(_startupWindow).EnsureHandle();
+                _startupWindow.Activate();
+                _startupWindow.Topmost = true;
+                NativeMethods.SetForegroundWindow(splashHandle);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"StartupWindow could not be shown: {ex}");
+                _startupWindow = null;
             }
 
             try
@@ -92,6 +111,9 @@ namespace ScreenBoxDrawer
 
         protected override void OnExit(ExitEventArgs e)
         {
+            if (_startupWindow?.IsVisible == true)
+                _startupWindow.Close();
+            _startupWindow = null;
             _captureWindow?.Close();
             _mouseHook?.Stop();
             if (_notifyIcon != null)

@@ -369,7 +369,8 @@ namespace ScreenBoxDrawer
                     StrokeLineJoin = PenLineJoin.Round,
                     StrokeStartLineCap = PenLineCap.Round,
                     StrokeEndLineCap = PenLineCap.Round,
-                    Data = CreateArrowGeometry(start, start, _drawingThickness)
+                    Data = CreateArrowGeometry(start, start, _drawingThickness),
+                    Tag = new ArrowMarkupData(start, start, _drawingThickness)
                 };
             }
 
@@ -613,6 +614,10 @@ namespace ScreenBoxDrawer
             if (markup is WpfPath arrow)
             {
                 arrow.Data = CreateArrowGeometry(start, end, _drawingThickness);
+                arrow.Tag = new ArrowMarkupData(
+                    start,
+                    end,
+                    _drawingThickness);
                 return;
             }
 
@@ -844,9 +849,16 @@ namespace ScreenBoxDrawer
 
             if (item is WpfPath arrow && arrow.Data != null)
             {
+                if (arrow.Tag is ArrowMarkupData arrowData)
+                    return GetArrowMarkupBounds(arrowData);
+
                 var bounds = arrow.Data.Bounds;
                 if (arrow.Data.Transform != null)
                     bounds = arrow.Data.Transform.TransformBounds(bounds);
+                var padding = Math.Max(
+                    2,
+                    arrow.StrokeThickness / 2);
+                bounds.Inflate(padding, padding);
                 return new System.Windows.Rect(
                     bounds.Left,
                     bounds.Top,
@@ -902,6 +914,101 @@ namespace ScreenBoxDrawer
         {
             var bounds = GetMarkupBounds(item);
             return bounds.TopLeft;
+        }
+
+        private System.Windows.Rect GetArrowMarkupBounds(
+            ArrowMarkupData arrowData)
+        {
+            var start = arrowData.Start;
+            var end = arrowData.End;
+            var length = Distance(start, end);
+            if (length < 0.001)
+            {
+                return new System.Windows.Rect(
+                    end.X - 2,
+                    end.Y - 2,
+                    4,
+                    4);
+            }
+
+            var deltaX = end.X - start.X;
+            var deltaY = end.Y - start.Y;
+            var unitX = deltaX / length;
+            var unitY = deltaY / length;
+            var normalX = -unitY;
+            var normalY = unitX;
+            var headLength = Math.Clamp(
+                arrowData.Thickness * 4,
+                10,
+                24);
+            headLength = Math.Min(
+                headLength,
+                length * 0.45);
+            if (headLength < 1)
+                headLength = 1;
+
+            var basePoint = new System.Windows.Point(
+                end.X - unitX * headLength,
+                end.Y - unitY * headLength);
+            var wingOffset = headLength * 0.48;
+            var wingOne = new System.Windows.Point(
+                basePoint.X + normalX * wingOffset,
+                basePoint.Y + normalY * wingOffset);
+            var wingTwo = new System.Windows.Point(
+                basePoint.X - normalX * wingOffset,
+                basePoint.Y - normalY * wingOffset);
+
+            var left = Math.Min(
+                start.X,
+                Math.Min(end.X,
+                    Math.Min(wingOne.X, wingTwo.X)));
+            var top = Math.Min(
+                start.Y,
+                Math.Min(end.Y,
+                    Math.Min(wingOne.Y, wingTwo.Y)));
+            var right = Math.Max(
+                start.X,
+                Math.Max(end.X,
+                    Math.Max(wingOne.X, wingTwo.X)));
+            var bottom = Math.Max(
+                start.Y,
+                Math.Max(end.Y,
+                    Math.Max(wingOne.Y, wingTwo.Y)));
+            var strokePadding =
+                Math.Max(
+                    2,
+                    arrowData.Thickness / 2);
+            return new System.Windows.Rect(
+                left - strokePadding,
+                top - strokePadding,
+                Math.Max(
+                    1,
+                    right - left + strokePadding * 2),
+                Math.Max(
+                    1,
+                    bottom - top + strokePadding * 2));
+        }
+
+        private ArrowMarkupData? GetArrowMarkupDataFromGeometry(
+            WpfPath arrow)
+        {
+            if (arrow.Tag is ArrowMarkupData arrowData)
+                return arrowData;
+
+            var bounds = arrow.Data?.Bounds;
+            if (bounds == null)
+                return null;
+
+            var left = bounds.Value.Left;
+            var top = bounds.Value.Top;
+            var right = bounds.Value.Right;
+            var bottom = bounds.Value.Bottom;
+            var start = new System.Windows.Point(left, top);
+            var end = new System.Windows.Point(right, bottom);
+            return new ArrowMarkupData(
+                start,
+                end,
+                arrow.StrokeThickness);
         }
 
         private void MoveSelectedMarkupBy(double deltaX, double deltaY)
@@ -963,16 +1070,25 @@ namespace ScreenBoxDrawer
 
             if (item is WpfPath arrow)
             {
-                var geometry = arrow.Data?.Clone();
-                if (geometry != null)
-                {
-                    var matrix = geometry.Transform?.Value ??
-                        Matrix.Identity;
-                    matrix.OffsetX += deltaX;
-                    matrix.OffsetY += deltaY;
-                    geometry.Transform = new MatrixTransform(matrix);
-                    arrow.Data = geometry;
-                }
+                var arrowData =
+                    arrow.Tag as ArrowMarkupData ??
+                    GetArrowMarkupDataFromGeometry(arrow);
+                if (arrowData == null)
+                    return;
+
+                var moved = new ArrowMarkupData(
+                    new System.Windows.Point(
+                        arrowData.Start.X + deltaX,
+                        arrowData.Start.Y + deltaY),
+                    new System.Windows.Point(
+                        arrowData.End.X + deltaX,
+                        arrowData.End.Y + deltaY),
+                    arrowData.Thickness);
+                arrow.Data = CreateArrowGeometry(
+                    moved.Start,
+                    moved.End,
+                    moved.Thickness);
+                arrow.Tag = moved;
                 return;
             }
 
@@ -2520,6 +2636,23 @@ namespace ScreenBoxDrawer
             image.EndInit();
             image.Freeze();
             return (image, bounds);
+        }
+
+        private sealed class ArrowMarkupData
+        {
+            public ArrowMarkupData(
+                System.Windows.Point start,
+                System.Windows.Point end,
+                double thickness)
+            {
+                Start = start;
+                End = end;
+                Thickness = thickness;
+            }
+
+            public System.Windows.Point Start { get; }
+            public System.Windows.Point End { get; }
+            public double Thickness { get; }
         }
 
         private abstract class CaptureHistoryEntry
